@@ -5,6 +5,7 @@
 library;
 
 import '../../common/xml/dom.dart';
+import '../../common/xml/serializer.dart';
 
 const String _mainNs =
     'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -60,23 +61,28 @@ class SharedStringsTable {
     return sb.toString();
   }
 
+  /// Serializacao direta por StringBuffer (sem construir DOM) — critica para
+  /// planilhas com muitas strings unicas. Ver docs/07-performance.md.
   String toXmlString() {
-    final root = XmlElement('sst', [
-      XmlAttribute('xmlns', _mainNs),
-      XmlAttribute('count', '$_count'),
-      XmlAttribute('uniqueCount', '${_strings.length}'),
-    ]);
+    final sb = StringBuffer()
+      ..write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n')
+      ..write('<sst xmlns="')
+      ..write(_mainNs)
+      ..write('" count="')
+      ..write(_count)
+      ..write('" uniqueCount="')
+      ..write(_strings.length)
+      ..write('">');
     for (final s in _strings) {
-      final t = XmlElement('t');
-      if (_needsPreserve(s)) t.setAttribute('xml:space', 'preserve');
-      t.add(XmlText(s));
-      root.add(XmlElement('si', null, [t]));
+      if (_needsPreserve(s)) {
+        sb.write('<si><t xml:space="preserve">');
+      } else {
+        sb.write('<si><t>');
+      }
+      sb..write(XmlEscape.text(s))..write('</t></si>');
     }
-    final doc = XmlDocument(
-        declaration: XmlDeclaration(
-            version: '1.0', encoding: 'UTF-8', standalone: 'yes'),
-        children: [root]);
-    return doc.toXmlString();
+    sb.write('</sst>');
+    return sb.toString();
   }
 
   static bool _needsPreserve(String s) =>

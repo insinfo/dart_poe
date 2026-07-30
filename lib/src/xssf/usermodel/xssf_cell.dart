@@ -5,7 +5,9 @@ import '../../ss/usermodel/cell.dart';
 import '../../ss/usermodel/cell_style.dart';
 import '../../ss/usermodel/cell_type.dart';
 import '../../ss/usermodel/cell_value.dart';
+import '../../ss/usermodel/comment.dart';
 import '../../ss/usermodel/date_util.dart';
+import '../../ss/util/cell_address.dart';
 import 'xssf_cell_style.dart';
 import 'xssf_row.dart';
 
@@ -35,6 +37,21 @@ class XSSFCell implements Cell {
 
   int get styleIndex => _styleIndex;
   int? get sharedStringIndex => _sstIndex;
+
+  @override
+  Comment? get cellComment =>
+      row.sheet.getCellComment(CellAddress(rowIndex, columnIndex));
+
+  @override
+  set cellComment(Comment? comment) {
+    final addr = CellAddress(rowIndex, columnIndex);
+    if (comment == null) {
+      row.sheet.removeCellComment(addr);
+      return;
+    }
+    comment.address = addr;
+    row.sheet.setCellComment(addr, comment);
+  }
 
   // ---- API de escrita (usuario) ----
 

@@ -4,6 +4,7 @@ library;
 import 'cell_style.dart';
 import 'cell_type.dart';
 import 'cell_value.dart';
+import 'comment.dart';
 
 abstract class Cell {
   int get rowIndex;
@@ -28,4 +29,7 @@ abstract class Cell {
 
   CellStyle? get cellStyle;
   set cellStyle(CellStyle? style);
+
+  Comment? get cellComment;
+  set cellComment(Comment? comment);
 }

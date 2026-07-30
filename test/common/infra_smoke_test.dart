@@ -3,7 +3,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:poe/poe.dart';
+import 'package:poe/src/common/io/little_endian.dart';
+import 'package:poe/src/common/store/temp_store.dart';
+import 'package:poe/src/common/xml/dom.dart';
+import 'package:poe/src/common/zip/zip_archive.dart';
 import 'package:test/test.dart';
 
 void main() {

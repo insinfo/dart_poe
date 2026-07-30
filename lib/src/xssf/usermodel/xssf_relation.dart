@@ -9,6 +9,10 @@ class XSSFRelation {
       'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   static const String nsRelationships =
       'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  static const String nsSpreadsheetDrawing =
+      'http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing';
+  static const String nsDrawingMl =
+      'http://schemas.openxmlformats.org/drawingml/2006/main';
 
   // Content types
   static const String ctWorkbook =
@@ -19,6 +23,10 @@ class XSSFRelation {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml';
   static const String ctSharedStrings =
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml';
+  static const String ctDrawing =
+      'application/vnd.openxmlformats-officedocument.drawing+xml';
+  static const String ctComments =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml';
 
   // Relationship types
   static const String relOfficeDocument =
@@ -29,4 +37,10 @@ class XSSFRelation {
       'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles';
   static const String relSharedStrings =
       'http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings';
+  static const String relDrawing =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing';
+  static const String relImage =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
+  static const String relComments =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments';
 }

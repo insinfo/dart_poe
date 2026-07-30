@@ -9,11 +9,13 @@ import '../../common/util/iterables.dart';
 import '../../common/xml/dom.dart';
 import '../../ooxml/opc/opc.dart';
 import '../../ss/usermodel/cell_style.dart';
+import '../../ss/usermodel/picture_data.dart';
 import '../../ss/usermodel/workbook.dart';
 import '../model/shared_strings_table.dart';
 import '../model/styles_table.dart';
 import 'xssf_cell_style.dart';
 import 'xssf_font.dart';
+import 'xssf_picture_data.dart';
 import 'xssf_relation.dart';
 import 'xssf_sheet.dart';
 
@@ -23,9 +25,36 @@ class XSSFWorkbook implements Workbook {
   final StylesTable stylesTable;
 
   final List<XSSFSheet> _sheets = [];
+  final List<XSSFPictureData> _pictures = [];
   bool date1904 = false;
 
   int? _defaultDateStyleIndex;
+
+  final List<XmlAttribute> _wbRootAttributes = [];
+  final List<XmlNode> _wbUnhandledNodes = [];
+  XmlElement? _wbPrElement;
+
+  static const Map<String, int> _workbookTagOrder = {
+    'fileVersion': 10,
+    'fileSharing': 20,
+    'workbookPr': 30,
+    'workbookProtection': 40,
+    'bookViews': 50,
+    'sheets': 60,
+    'functionGroups': 70,
+    'externalReferences': 80,
+    'definedNames': 90,
+    'calcPr': 100,
+    'oleSize': 110,
+    'customWorkbookViews': 120,
+    'pivotCaches': 130,
+    'smartTagPr': 140,
+    'smartTagTypes': 150,
+    'webPublishing': 160,
+    'fileRecoveryPr': 170,
+    'webPublishObjects': 180,
+    'extLst': 190,
+  };
 
   XSSFWorkbook._(this.package, this.sharedStrings, this.stylesTable);
 
@@ -34,6 +63,24 @@ class XSSFWorkbook implements Workbook {
     final pkg = OPCPackage.create();
     return XSSFWorkbook._(pkg, SharedStringsTable(), StylesTable.createDefault());
   }
+
+  /// Adiciona uma imagem ao pacote OPC e retorna seu indice no workbook.
+  int addPicture(Uint8List pictureDataBytes, WorkbookPictureType format) {
+    final idx = _pictures.length + 1;
+    final partName = '/xl/media/image$idx.${format.extension}';
+    final part = package.getPart(partName) ??
+        package.createPart(partName, format.mimeType);
+    part.contentType = format.mimeType;
+    part.setBytes(pictureDataBytes);
+
+    package.contentTypes.addDefault(format.extension, format.mimeType);
+
+    final picData = XSSFPictureData(part, format);
+    _pictures.add(picData);
+    return _pictures.length - 1;
+  }
+
+  List<PictureData> getAllPictures() => List.unmodifiable(_pictures);
 
   /// Abre um .xlsx a partir de bytes.
   factory XSSFWorkbook.fromBytes(Uint8List bytes) {
@@ -68,24 +115,57 @@ class XSSFWorkbook implements Workbook {
 
     final wb = XSSFWorkbook._(pkg, sst, styles);
 
-    // 3. parse workbook.xml: date1904 + sheets.
-    final wbDoc = XmlDocument.parse(wbPart.getString()).rootElement;
-    final wbPr = wbDoc.firstChild('workbookPr');
-    if (wbPr != null) {
-      final d = wbPr.getAttribute('date1904');
-      wb.date1904 = d == '1' || d == 'true';
+    // 2b. carregar imagens existentes em /xl/media/
+    for (final part in pkg.parts) {
+      if (part.partName.startsWith('/xl/media/')) {
+        final ext = part.partName.split('.').last.toLowerCase();
+        final format = switch (ext) {
+          'png' => WorkbookPictureType.png,
+          'jpeg' || 'jpg' => WorkbookPictureType.jpeg,
+          'gif' => WorkbookPictureType.gif,
+          'emf' => WorkbookPictureType.emf,
+          'wmf' => WorkbookPictureType.wmf,
+          'dib' || 'bmp' => WorkbookPictureType.dib,
+          _ => null,
+        };
+        if (format != null) {
+          wb._pictures.add(XSSFPictureData(part, format));
+        }
+      }
     }
-    final sheetsEl = wbDoc.firstChild('sheets');
-    if (sheetsEl != null) {
-      for (final sheetEl in sheetsEl.childrenNamed('sheet')) {
-        final name = sheetEl.getAttribute('name') ?? 'Sheet';
-        final rid = sheetEl.getAttribute('r:id');
-        final rel = rid != null ? wbRels.byId(rid) : null;
-        final part = rel != null ? wbPart.relatedPart(rel) : null;
-        final partName = part?.partName ?? '/xl/worksheets/sheet${wb._sheets.length + 1}.xml';
-        final sheet = XSSFSheet(wb, name, partName);
-        if (part != null) sheet.loadFrom(part.getString());
-        wb._sheets.add(sheet);
+
+    // 3. parse workbook.xml: date1904 + sheets + unhandled nodes.
+    final wbDoc = XmlDocument.parse(wbPart.getString()).rootElement;
+    wb._wbRootAttributes.clear();
+    wb._wbRootAttributes.addAll(wbDoc.attributes.map((a) => a.copy()));
+
+    wb._wbUnhandledNodes.clear();
+    for (final child in wbDoc.children) {
+      if (child is XmlElement) {
+        switch (child.qname) {
+          case 'workbookPr':
+            final d = child.getAttribute('date1904');
+            wb.date1904 = d == '1' || d == 'true';
+            wb._wbPrElement = child.copy();
+          case 'sheets':
+            for (final sheetEl in child.childrenNamed('sheet')) {
+              final name = sheetEl.getAttribute('name') ?? 'Sheet';
+              final rid = sheetEl.getAttribute('r:id');
+              final rel = rid != null ? wbRels.byId(rid) : null;
+              final part = rel != null ? wbPart.relatedPart(rel) : null;
+              final partName = part?.partName ?? '/xl/worksheets/sheet${wb._sheets.length + 1}.xml';
+              final sheet = XSSFSheet(wb, name, partName);
+              if (part != null) sheet.loadFrom(part.getString());
+              wb._sheets.add(sheet);
+            }
+          case 'calcPr':
+            // gerado dinamicamente
+            break;
+          default:
+            wb._wbUnhandledNodes.add(child.copy());
+        }
+      } else {
+        wb._wbUnhandledNodes.add(child.copy());
       }
     }
     return wb;
@@ -172,6 +252,33 @@ class XSSFWorkbook implements Workbook {
           package.createPart(sheet.partName, XSSFRelation.ctWorksheet);
       part.contentType = XSSFRelation.ctWorksheet;
       package.contentTypes.addOverride(sheet.partName, XSSFRelation.ctWorksheet);
+
+      final drawing = sheet.drawing;
+      if (drawing != null) {
+        final drawingPart = drawing.drawingPart;
+        drawingPart.contentType = XSSFRelation.ctDrawing;
+        package.contentTypes.addOverride(drawingPart.partName, XSSFRelation.ctDrawing);
+        drawingPart.setString(drawing.toXmlString());
+
+        var rel = part.getRelationships().byType(XSSFRelation.relDrawing).firstOrNull;
+        rel ??= part.addRelationship(XSSFRelation.relDrawing, drawingPart.partName);
+        sheet.drawingRelId = rel.id;
+      }
+
+      final commentsTable = sheet.commentsTable;
+      if (commentsTable != null && commentsTable.numberOfComments > 0) {
+        final sheetIdx = i + 1;
+        final commPartName = '/xl/comments$sheetIdx.xml';
+        final commPart = package.getPart(commPartName) ??
+            package.createPart(commPartName, XSSFRelation.ctComments);
+        commPart.contentType = XSSFRelation.ctComments;
+        package.contentTypes.addOverride(commPartName, XSSFRelation.ctComments);
+        commPart.setString(commentsTable.toXmlString());
+
+        var rel = part.getRelationships().byType(XSSFRelation.relComments).firstOrNull;
+        rel ??= part.addRelationship(XSSFRelation.relComments, commPartName);
+      }
+
       part.setString(sheet.toXmlString());
 
       // relacao workbook -> sheet
@@ -214,13 +321,35 @@ class XSSFWorkbook implements Workbook {
   }
 
   String _buildWorkbookXml(Map<XSSFSheet, String> sheetRelIds) {
-    final root = XmlElement('workbook', [
-      XmlAttribute('xmlns', XSSFRelation.nsSpreadsheetMl),
-      XmlAttribute('xmlns:r', XSSFRelation.nsRelationships),
-    ]);
-    if (date1904) {
-      root.add(XmlElement('workbookPr', [XmlAttribute('date1904', '1')]));
+    final attrs = _wbRootAttributes.isNotEmpty
+        ? _wbRootAttributes.map((a) => a.copy()).toList()
+        : [
+            XmlAttribute('xmlns', XSSFRelation.nsSpreadsheetMl),
+            XmlAttribute('xmlns:r', XSSFRelation.nsRelationships),
+          ];
+
+    if (!attrs.any((a) => a.qname == 'xmlns')) {
+      attrs.add(XmlAttribute('xmlns', XSSFRelation.nsSpreadsheetMl));
     }
+    if (!attrs.any((a) => a.qname == 'xmlns:r')) {
+      attrs.add(XmlAttribute('xmlns:r', XSSFRelation.nsRelationships));
+    }
+
+    final children = <XmlNode>[];
+    for (final node in _wbUnhandledNodes) {
+      children.add(node.copy());
+    }
+
+    final wbPr = _wbPrElement?.copy() ?? XmlElement('workbookPr');
+    if (date1904) {
+      wbPr.setAttribute('date1904', '1');
+    } else {
+      wbPr.removeAttribute('date1904');
+    }
+    if (wbPr.attributes.isNotEmpty || wbPr.children.isNotEmpty) {
+      children.add(wbPr);
+    }
+
     final sheetsEl = XmlElement('sheets');
     for (var i = 0; i < _sheets.length; i++) {
       final s = _sheets[i];
@@ -230,9 +359,21 @@ class XSSFWorkbook implements Workbook {
         XmlAttribute('r:id', sheetRelIds[s] ?? 'rId${i + 1}'),
       ]));
     }
-    root.add(sheetsEl);
-    // recalculo ao abrir (fórmulas nao avaliadas no MVP)
-    root.add(XmlElement('calcPr', [XmlAttribute('fullCalcOnLoad', '1')]));
+    children.add(sheetsEl);
+
+    // recalculo ao abrir
+    children.add(XmlElement('calcPr', [XmlAttribute('fullCalcOnLoad', '1')]));
+
+    final elementList = children.whereType<XmlElement>().toList();
+    final nonElements = children.where((n) => n is! XmlElement).toList();
+
+    elementList.sort((a, b) {
+      final orderA = _workbookTagOrder[a.qname] ?? 999;
+      final orderB = _workbookTagOrder[b.qname] ?? 999;
+      return orderA.compareTo(orderB);
+    });
+
+    final root = XmlElement('workbook', attrs, [...nonElements, ...elementList]);
 
     final doc = XmlDocument(
         declaration: XmlDeclaration(

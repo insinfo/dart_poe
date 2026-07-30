@@ -7,10 +7,15 @@ library;
 import '../../common/xml/dom.dart';
 import '../../ss/usermodel/cell_type.dart';
 import '../../ss/usermodel/cell_value.dart';
+import '../../ss/usermodel/comment.dart';
 import '../../ss/usermodel/sheet.dart';
+import '../../ss/util/cell_address.dart';
 import '../../ss/util/cell_range_address.dart';
 import '../../ss/util/cell_reference.dart';
+import '../model/comments_table.dart';
 import 'xssf_cell.dart';
+import 'xssf_comment.dart';
+import 'xssf_drawing.dart';
 import 'xssf_relation.dart';
 import 'xssf_row.dart';
 import 'xssf_workbook.dart';
@@ -27,7 +32,102 @@ class XSSFSheet implements Sheet {
   final List<CellRangeAddress> _merges = [];
   final Map<int, double> _colWidths = {};
 
+  final List<XmlAttribute> _rootAttributes = [];
+  final List<XmlNode> _unhandledNodes = [];
+  XSSFDrawing? _drawing;
+  String? _drawingRelId;
+  CommentsTable? _commentsTable;
+  String? _commentsRelId;
+
+  static const Map<String, int> _worksheetTagOrder = {
+    'sheetPr': 10,
+    'dimension': 20,
+    'sheetViews': 30,
+    'sheetFormatPr': 40,
+    'cols': 50,
+    'sheetData': 60,
+    'sheetCalcPr': 70,
+    'protectedRanges': 80,
+    'phoneticPr': 90,
+    'mergeCells': 100,
+    'conditionalFormatting': 110,
+    'dataValidations': 120,
+    'hyperlinks': 130,
+    'printOptions': 140,
+    'pageMargins': 150,
+    'pageSetup': 160,
+    'headerFooter': 170,
+    'rowBreaks': 180,
+    'colBreaks': 190,
+    'customProperties': 200,
+    'cellWatchPr': 210,
+    'ignoredErrors': 220,
+    'smartTags': 230,
+    'drawing': 240,
+    'legacyDrawing': 250,
+    'legacyDrawingHF': 260,
+    'drawingHF': 270,
+    'picture': 280,
+    'oleObjects': 290,
+    'controls': 300,
+    'webPublishItems': 310,
+    'tableParts': 320,
+    'extLst': 330,
+  };
+
   XSSFSheet(this.workbook, this.sheetName, this.partName);
+
+  CommentsTable getCommentsTable([bool createIfAbsent = false]) {
+    if (_commentsTable == null && createIfAbsent) {
+      _commentsTable = CommentsTable();
+    }
+    return _commentsTable ??= CommentsTable();
+  }
+
+  CommentsTable? get commentsTable => _commentsTable;
+
+  XSSFComment? getCellComment(CellAddress address) {
+    return _commentsTable?.findCellComment(address);
+  }
+
+  void setCellComment(CellAddress address, Comment comment) {
+    final tbl = getCommentsTable(true);
+    if (comment is XSSFComment && comment.commentsTable == tbl) {
+      return;
+    }
+    tbl.newComment(
+      address,
+      author: comment.author,
+      text: comment.string,
+      anchor: comment.clientAnchor,
+    );
+  }
+
+  void removeCellComment(CellAddress address) {
+    _commentsTable?.removeComment(address);
+  }
+
+  XSSFDrawing createDrawingPatriarch() {
+    if (_drawing != null) return _drawing!;
+    final sheetIdx = workbook.sheets.toList().indexOf(this) + 1;
+    final drawingPartName = '/xl/drawings/drawing$sheetIdx.xml';
+    final part = workbook.package.getPart(drawingPartName) ??
+        workbook.package.createPart(drawingPartName, XSSFRelation.ctDrawing);
+    part.contentType = XSSFRelation.ctDrawing;
+    _drawing = XSSFDrawing(this, part);
+
+    final sheetPart = workbook.package.getPart(partName);
+    if (sheetPart != null) {
+      var rel = sheetPart.getRelationships().byType(XSSFRelation.relDrawing).firstOrNull;
+      rel ??= sheetPart.addRelationship(XSSFRelation.relDrawing, drawingPartName);
+      _drawingRelId = rel.id;
+    }
+    return _drawing!;
+  }
+
+  XSSFDrawing? get drawing => _drawing;
+  set drawingRelId(String? id) => _drawingRelId = id;
+  String? get commentsRelId => _commentsRelId;
 
   @override
   XSSFRow createRow(int rownum) =>
@@ -71,41 +171,70 @@ class XSSFSheet implements Sheet {
 
   void loadFrom(String xml) {
     final root = XmlDocument.parse(xml).rootElement;
+    _rootAttributes.clear();
+    _rootAttributes.addAll(root.attributes.map((a) => a.copy()));
 
-    final cols = root.firstChild('cols');
-    if (cols != null) {
-      for (final col in cols.childrenNamed('col')) {
-        final min = int.tryParse(col.getAttribute('min') ?? '');
-        final max = int.tryParse(col.getAttribute('max') ?? '');
-        final width = double.tryParse(col.getAttribute('width') ?? '');
-        if (min != null && max != null && width != null) {
-          for (var c = min; c <= max; c++) {
-            _colWidths[c - 1] = width;
-          }
+    final sheetPart = workbook.package.getPart(partName);
+    if (sheetPart != null) {
+      final rel = sheetPart.getRelationships().byType(XSSFRelation.relDrawing).firstOrNull;
+      if (rel != null) {
+        final target = sheetPart.relatedPart(rel);
+        if (target != null) {
+          _drawing = XSSFDrawing(this, target);
+          _drawingRelId = rel.id;
+        }
+      }
+
+      final commRel = sheetPart.getRelationships().byType(XSSFRelation.relComments).firstOrNull;
+      if (commRel != null) {
+        final commTarget = sheetPart.relatedPart(commRel);
+        if (commTarget != null) {
+          _commentsTable = CommentsTable.parse(commTarget.getString());
+          _commentsRelId = commRel.id;
         }
       }
     }
 
-    final sheetData = root.firstChild('sheetData');
-    if (sheetData != null) {
-      for (final rowEl in sheetData.childrenNamed('row')) {
-        final r = int.tryParse(rowEl.getAttribute('r') ?? '');
-        if (r == null) continue;
-        final rowIdx = r - 1;
-        final row = createRow(rowIdx);
-        final ht = double.tryParse(rowEl.getAttribute('ht') ?? '');
-        if (ht != null) row.heightPts = ht;
-        for (final cEl in rowEl.childrenNamed('c')) {
-          _parseCell(row, cEl);
+    _unhandledNodes.clear();
+    for (final child in root.children) {
+      if (child is XmlElement) {
+        switch (child.qname) {
+          case 'cols':
+            for (final col in child.childrenNamed('col')) {
+              final min = int.tryParse(col.getAttribute('min') ?? '');
+              final max = int.tryParse(col.getAttribute('max') ?? '');
+              final width = double.tryParse(col.getAttribute('width') ?? '');
+              if (min != null && max != null && width != null) {
+                for (var c = min; c <= max; c++) {
+                  _colWidths[c - 1] = width;
+                }
+              }
+            }
+          case 'sheetData':
+            for (final rowEl in child.childrenNamed('row')) {
+              final r = int.tryParse(rowEl.getAttribute('r') ?? '');
+              if (r == null) continue;
+              final rowIdx = r - 1;
+              final row = createRow(rowIdx);
+              final ht = double.tryParse(rowEl.getAttribute('ht') ?? '');
+              if (ht != null) row.heightPts = ht;
+              for (final cEl in rowEl.childrenNamed('c')) {
+                _parseCell(row, cEl);
+              }
+            }
+          case 'mergeCells':
+            for (final m in child.childrenNamed('mergeCell')) {
+              final ref = m.getAttribute('ref');
+              if (ref != null) _merges.add(CellRangeAddress.valueOf(ref));
+            }
+          case 'dimension':
+            // recalculated on save
+            break;
+          default:
+            _unhandledNodes.add(child.copy());
         }
-      }
-    }
-
-    final mc = root.firstChild('mergeCells');
-    if (mc != null) {
-      for (final m in mc.childrenNamed('mergeCell')) {
-        final ref = m.getAttribute('ref');
-        if (ref != null) _merges.add(CellRangeAddress.valueOf(ref));
+      } else {
+        _unhandledNodes.add(child.copy());
       }
     }
   }
@@ -183,14 +312,28 @@ class XSSFSheet implements Sheet {
   // ---- write ----
 
   String toXmlString() {
-    final root = XmlElement('worksheet', [
-      XmlAttribute('xmlns', XSSFRelation.nsSpreadsheetMl),
-      XmlAttribute('xmlns:r', XSSFRelation.nsRelationships),
-    ]);
+    final attrs = _rootAttributes.isNotEmpty
+        ? _rootAttributes.map((a) => a.copy()).toList()
+        : [
+            XmlAttribute('xmlns', XSSFRelation.nsSpreadsheetMl),
+            XmlAttribute('xmlns:r', XSSFRelation.nsRelationships),
+          ];
+
+    if (!attrs.any((a) => a.qname == 'xmlns')) {
+      attrs.add(XmlAttribute('xmlns', XSSFRelation.nsSpreadsheetMl));
+    }
+    if (!attrs.any((a) => a.qname == 'xmlns:r')) {
+      attrs.add(XmlAttribute('xmlns:r', XSSFRelation.nsRelationships));
+    }
+
+    final children = <XmlNode>[];
+    for (final node in _unhandledNodes) {
+      children.add(node.copy());
+    }
 
     final dim = _dimensionRef();
     if (dim != null) {
-      root.add(XmlElement('dimension', [XmlAttribute('ref', dim)]));
+      children.add(XmlElement('dimension', [XmlAttribute('ref', dim)]));
     }
 
     if (_colWidths.isNotEmpty) {
@@ -204,14 +347,14 @@ class XSSFSheet implements Sheet {
           XmlAttribute('customWidth', '1'),
         ]));
       }
-      root.add(cols);
+      children.add(cols);
     }
 
     final sheetData = XmlElement('sheetData');
     for (final row in rows) {
       sheetData.add(_writeRow(row));
     }
-    root.add(sheetData);
+    children.add(sheetData);
 
     if (_merges.isNotEmpty) {
       final mc = XmlElement('mergeCells',
@@ -219,8 +362,28 @@ class XSSFSheet implements Sheet {
       for (final m in _merges) {
         mc.add(XmlElement('mergeCell', [XmlAttribute('ref', m.formatAsString())]));
       }
-      root.add(mc);
+      children.add(mc);
     }
+
+    if (_drawingRelId != null) {
+      final hasDrawing = children.whereType<XmlElement>().any((e) => e.qname == 'drawing');
+      if (!hasDrawing) {
+        children.add(XmlElement('drawing', [
+          XmlAttribute('r:id', _drawingRelId!),
+        ]));
+      }
+    }
+
+    final elementList = children.whereType<XmlElement>().toList();
+    final nonElements = children.where((n) => n is! XmlElement).toList();
+
+    elementList.sort((a, b) {
+      final orderA = _worksheetTagOrder[a.qname] ?? 999;
+      final orderB = _worksheetTagOrder[b.qname] ?? 999;
+      return orderA.compareTo(orderB);
+    });
+
+    final root = XmlElement('worksheet', attrs, [...nonElements, ...elementList]);
 
     final doc = XmlDocument(
         declaration: XmlDeclaration(
