@@ -1,0 +1,32 @@
+// port of org.apache.poi.xssf.usermodel.XSSFRelation (constantes) + namespaces
+library;
+
+class XSSFRelation {
+  XSSFRelation._();
+
+  // Namespaces
+  static const String nsSpreadsheetMl =
+      'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  static const String nsRelationships =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+  // Content types
+  static const String ctWorkbook =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml';
+  static const String ctWorksheet =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
+  static const String ctStyles =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml';
+  static const String ctSharedStrings =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml';
+
+  // Relationship types
+  static const String relOfficeDocument =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
+  static const String relWorksheet =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet';
+  static const String relStyles =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles';
+  static const String relSharedStrings =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings';
+}

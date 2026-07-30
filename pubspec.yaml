@@ -1,0 +1,13 @@
+name: poe
+description: Biblioteca Dart pura para ler e escrever planilhas Excel (XLSX/XLS), reimplementando o Apache POI. Zero dependencias; portavel em web, backend, Flutter e AngularDart.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.6.0
+
+# Sem dependencies de runtime: nucleo 100% dart: core (ver docs/01-visao-e-escopo.md, P1).
+dependencies:
+
+dev_dependencies:
+  test: ^1.24.0
