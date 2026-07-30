@@ -18,6 +18,7 @@ class HSSFCell implements Cell {
   String _text = '';
   bool _bool = false;
   String? _formula;
+  CellValue? _cachedFormulaValue;
   CellStyle? _style;
   Comment? _comment;
 
@@ -76,8 +77,9 @@ class HSSFCell implements Cell {
             setCellValue(null);
           case ErrorValue():
             _type = CellType.error;
-          case FormulaValue(:final formula):
+          case FormulaValue(:final formula, :final cached):
             cellFormula = formula;
+            _cachedFormulaValue = cached;
         }
       default:
         _type = CellType.string;
@@ -86,7 +88,11 @@ class HSSFCell implements Cell {
   }
 
   @override
-  double get numericCellValue => _num;
+  double get numericCellValue {
+    final cached = _cachedFormulaValue;
+    if (_type == CellType.formula && cached is NumberValue) return cached.value;
+    return _num;
+  }
 
   @override
   String get stringCellValue => _text;
@@ -105,6 +111,7 @@ class HSSFCell implements Cell {
   set cellFormula(String? formula) {
     if (formula == null) {
       _formula = null;
+      _cachedFormulaValue = null;
     } else {
       _type = CellType.formula;
       _formula = formula.startsWith('=') ? formula.substring(1) : formula;
@@ -118,6 +125,6 @@ class HSSFCell implements Cell {
         CellType.string => TextValue(_text),
         CellType.boolean => BoolValue(_bool),
         CellType.error => const ErrorValue('#VALUE!'),
-        CellType.formula => FormulaValue(_formula ?? '', cached: NumberValue(_num)),
+        CellType.formula => FormulaValue(_formula ?? '', cached: _cachedFormulaValue ?? NumberValue(_num)),
       };
 }

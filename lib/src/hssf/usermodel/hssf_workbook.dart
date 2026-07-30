@@ -3,30 +3,38 @@ library;
 
 import 'dart:typed_data';
 
-import '../../common/io/little_endian_output.dart';
 import '../../poifs/filesystem/poifs_file_system.dart';
 import '../../poifs/property/property.dart';
 import '../../poifs/property/property_table.dart';
 import '../../poifs/storage/bat_block.dart';
 import '../../poifs/storage/header_block.dart';
+import '../../ss/formula/ast.dart';
+import '../../ss/formula/parser.dart';
 import '../../ss/usermodel/cell_style.dart';
 import '../../ss/usermodel/cell_type.dart';
+import '../../ss/usermodel/cell_value.dart';
 import '../../ss/usermodel/font.dart';
 import '../../ss/usermodel/workbook.dart';
+import '../model/hssf_styles_table.dart';
 import '../record/bof_record.dart';
 import '../record/boundsheet_record.dart';
 import '../record/cell_records.dart';
 import '../record/dimensions_record.dart';
 import '../record/eof_record.dart';
+import '../record/formula/ptg_codec.dart';
 import '../record/record.dart';
 import '../record/record_factory.dart';
 import '../record/record_input_stream.dart';
 import '../record/row_record.dart';
 import '../record/sst_record.dart';
+import '../record/style_records.dart';
+import 'hssf_cell_style.dart';
+import 'hssf_font.dart';
 import 'hssf_sheet.dart';
 
 class HSSFWorkbook implements Workbook {
   final List<HSSFSheet> _sheets = [];
+  HSSFStylesTable stylesTable = HSSFStylesTable.createDefault();
 
   HSSFWorkbook();
 
@@ -40,13 +48,40 @@ class HSSFWorkbook implements Workbook {
 
     final wb = HSSFWorkbook();
 
-    // Localizar SSTRecord e BoundSheetRecords
+    // Localizar SSTRecord, BoundSheetRecords e os records de estilo (FONT/XF/
+    // FORMAT/PALETTE), estes ultimos vivendo nos "Workbook Globals" (antes do
+    // primeiro BOF de planilha), junto com os demais records ja procurados
+    // aqui do mesmo jeito (varredura da lista completa).
     SSTRecord? sst;
     final boundSheets = <BoundSheetRecord>[];
+    final fonts = <HSSFFontRecord>[];
+    final xfs = <ExtendedFormatRecord>[];
+    final formats = <FormatRecord>[];
+    PaletteRecord? palette;
 
     for (final r in records) {
-      if (r is SSTRecord) sst = r;
-      if (r is BoundSheetRecord) boundSheets.add(r);
+      switch (r) {
+        case SSTRecord():
+          sst = r;
+        case BoundSheetRecord():
+          boundSheets.add(r);
+        case HSSFFontRecord():
+          fonts.add(r);
+        case ExtendedFormatRecord():
+          xfs.add(r);
+        case FormatRecord():
+          formats.add(r);
+        case PaletteRecord():
+          palette = r;
+      }
+    }
+
+    if (fonts.isNotEmpty || xfs.isNotEmpty) {
+      wb.stylesTable = HSSFStylesTable()
+        ..fonts.addAll(fonts)
+        ..xfs.addAll(xfs)
+        ..formats.addAll(formats)
+        ..palette = palette;
     }
 
     // Criar planilhas a partir dos BoundSheetRecords
@@ -54,14 +89,19 @@ class HSSFWorkbook implements Workbook {
       final sheet = wb.createSheet(bs.sheetName);
       if (bs.bofOffset > 0 && bs.bofOffset < stream.data.length) {
         final sheetRis = RecordInputStream.fromBytes(stream.data.sublist(bs.bofOffset));
-        _parseSheetRecords(sheet, sheetRis, sst);
+        _parseSheetRecords(sheet, sheetRis, sst, wb.stylesTable);
       }
     }
 
     return wb;
   }
 
-  static void _parseSheetRecords(HSSFSheet sheet, RecordInputStream ris, SSTRecord? sst) {
+  static void _parseSheetRecords(
+    HSSFSheet sheet,
+    RecordInputStream ris,
+    SSTRecord? sst,
+    HSSFStylesTable stylesTable,
+  ) {
     while (ris.hasNextRecord()) {
       ris.nextRecord();
       if (ris.sid == EOFRecord.recordSid && recordsParsed) break;
@@ -71,20 +111,52 @@ class HSSFWorkbook implements Workbook {
       switch (record) {
         case RowRecord(:final rowNumber):
           sheet.createRow(rowNumber);
-        case LabelSSTRecord(:final row, :final column, :final sstIndex):
+        case LabelSSTRecord(:final row, :final column, :final sstIndex, :final xfIndex):
           final cell = sheet.createRow(row).createCell(column);
           final text = (sst != null && sstIndex < sst.uniqueStrings)
               ? sst.getString(sstIndex)
               : '';
           cell.setCellValue(text);
-        case NumberRecord(:final row, :final column, :final value):
+          cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
+        case NumberRecord(:final row, :final column, :final value, :final xfIndex):
           final cell = sheet.createRow(row).createCell(column);
           cell.setCellValue(value);
-        case FormulaRecord(:final row, :final column, :final value):
+          cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
+        case RKRecord(:final row, :final column, :final xfIndex):
+          final cell = sheet.createRow(row).createCell(column);
+          cell.setCellValue(record.value);
+          cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
+        case MulRKRecord(:final row, :final firstColumn, :final numColumns):
+          final r = sheet.createRow(row);
+          for (var i = 0; i < numColumns; i++) {
+            final cell = r.createCell(firstColumn + i);
+            cell.setCellValue(record.valueAt(i));
+            cell.cellStyle = HSSFCellStyle(stylesTable, record.xfs[i]);
+          }
+        case MulBlankRecord(:final row, :final firstColumn, :final numColumns):
+          final r = sheet.createRow(row);
+          for (var i = 0; i < numColumns; i++) {
+            final cell = r.createCell(firstColumn + i);
+            cell.cellStyle = HSSFCellStyle(stylesTable, record.xfs[i]);
+          }
+        case LabelRecord(:final row, :final column, :final value, :final xfIndex):
           final cell = sheet.createRow(row).createCell(column);
           cell.setCellValue(value);
-        case BlankRecord(:final row, :final column):
-          sheet.createRow(row).createCell(column);
+          cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
+        case FormulaRecord(:final row, :final column, :final value, :final xfIndex, :final tokenBytes):
+          final cell = sheet.createRow(row).createCell(column);
+          if (tokenBytes != null) {
+            final formulaText = exprToFormula(decodePtgBytesToFormula(tokenBytes));
+            cell.setCellValue(FormulaValue(formulaText, cached: NumberValue(value)));
+          } else {
+            // Formula fora do escopo desta fatia (ver ptg_codec.dart):
+            // preserva ao menos o valor cacheado, como antes desta integracao.
+            cell.setCellValue(value);
+          }
+          cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
+        case BlankRecord(:final row, :final column, :final xfIndex):
+          final cell = sheet.createRow(row).createCell(column);
+          cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
       }
     }
   }
@@ -114,7 +186,6 @@ class HSSFWorkbook implements Workbook {
   @override
   HSSFSheet getSheetAt(int index) => _sheets[index];
 
-  @override
   int getSheetIndex(Object sheetOrName) {
     if (sheetOrName is HSSFSheet) return _sheets.indexOf(sheetOrName);
     if (sheetOrName is String) {
@@ -124,26 +195,43 @@ class HSSFWorkbook implements Workbook {
     return -1;
   }
 
-  @override
   void removeSheetAt(int index) => _sheets.removeAt(index);
 
   @override
-  int createDataFormat(String format) => 0;
+  int createDataFormat(String format) => stylesTable.putFormat(format);
 
   @override
   CellStyle createCellStyle() {
-    throw UnsupportedError('CellStyle em .xls BIFF8 nao implementado nesta fatia');
+    final idx = stylesTable.createXf();
+    return HSSFCellStyle(stylesTable, idx);
   }
 
   @override
   Font createFont() {
-    throw UnsupportedError('Font em .xls BIFF8 nao implementado nesta fatia');
+    // Adiciona uma fonte NOVA (sem deduplicar): createFont() deve sempre
+    // devolver uma fonte independente que o chamador pode editar a vontade,
+    // sem risco de acidentalmente aliasing com a fonte default (indice 0)
+    // ou com qualquer outra ja existente no pool (ao contrario de putFont,
+    // usado internamente por HSSFCellStyle.setFont ao *aplicar* uma fonte).
+    stylesTable.fonts.add(HSSFFontRecord());
+    return HSSFFont(stylesTable, stylesTable.fonts.length - 1);
   }
 
   @override
   Uint8List saveToBytes() {
     final sst = SSTRecord();
     final wbRecords = <Record>[BOFRecord.createWorkbook()];
+
+    // Records de estilo (Workbook Globals): ordem canonica do BIFF8 e
+    // BOF -> FONT* -> FORMAT* -> XF* -> (STYLE*) -> PALETTE (se houver) ->
+    // BoundSheet* -> SST -> EOF. Emitidos logo apos o BOF inicial e antes
+    // dos BoundSheetRecords, para que o offset de cada BOF de planilha
+    // (calculado abaixo) ja considere esses bytes.
+    wbRecords.addAll(stylesTable.fonts);
+    wbRecords.addAll(stylesTable.formats);
+    wbRecords.addAll(stylesTable.xfs);
+    final customPalette = stylesTable.palette;
+    if (customPalette != null) wbRecords.add(customPalette);
 
     final boundSheetRecords = <BoundSheetRecord>[];
     for (final sheet in _sheets) {
@@ -165,16 +253,36 @@ class HSSFWorkbook implements Workbook {
 
         for (final cell in row.cells) {
           if (cell.columnIndex > maxCol) maxCol = cell.columnIndex;
+          final xfIndex = cell.cellStyle?.index ?? 0x000F;
           switch (cell.cellType) {
             case cellTypeString:
             final idx = sst.addString(cell.stringCellValue);
-            sRecords.add(LabelSSTRecord(row: cell.rowIndex, column: cell.columnIndex, sstIndex: idx));
+            sRecords.add(LabelSSTRecord(row: cell.rowIndex, column: cell.columnIndex, sstIndex: idx, xfIndex: xfIndex));
             case cellTypeNumeric:
-            sRecords.add(NumberRecord(row: cell.rowIndex, column: cell.columnIndex, value: cell.numericCellValue));
+            sRecords.add(NumberRecord(row: cell.rowIndex, column: cell.columnIndex, value: cell.numericCellValue, xfIndex: xfIndex));
             case cellTypeFormula:
-            sRecords.add(FormulaRecord(row: cell.rowIndex, column: cell.columnIndex, value: cell.numericCellValue));
+            final formulaText = cell.cellFormula;
+            Uint8List? tokens;
+            if (formulaText != null) {
+              try {
+                tokens = encodeFormulaToPtgBytes(parseFormula(formulaText));
+              } catch (_) {
+                // Formula fora do escopo de encodeFormulaToPtgBytes/parseFormula
+                // (ex.: PtgEncodeException, FormulaParseException): mantem o
+                // fallback anterior a esta integracao (so o valor cacheado,
+                // sem tokens rgce), sem quebrar o save.
+                tokens = null;
+              }
+            }
+            sRecords.add(FormulaRecord(
+              row: cell.rowIndex,
+              column: cell.columnIndex,
+              value: cell.numericCellValue,
+              tokenBytes: tokens,
+              xfIndex: xfIndex,
+            ));
             default:
-            sRecords.add(BlankRecord(row: cell.rowIndex, column: cell.columnIndex));
+            sRecords.add(BlankRecord(row: cell.rowIndex, column: cell.columnIndex, xfIndex: xfIndex));
           }
         }
       }

@@ -47,6 +47,5 @@ class HSSFRow implements Row {
   int get lastCellNum =>
       _cells.isEmpty ? -1 : _cells.keys.reduce((a, b) => a > b ? a : b) + 1;
 
-  @override
   int get physicalNumberOfCells => _cells.length;
 }

@@ -17,8 +17,9 @@ class BiffStringUtil {
   }
 
   /// Le uma string BIFF8 com contador explicito de caracteres [charCount].
+  /// O byte de flags (grbit) esta SEMPRE presente no BIFF8, mesmo para
+  /// charCount==0 (fidelidade a XLUnicodeRichExtendedString).
   static String readUnicodeStringWithCount(LittleEndianInput in_, int charCount) {
-    if (charCount == 0) return '';
     final flag = in_.readUByte();
     final is16Bit = (flag & 0x01) != 0;
     final hasFarEast = (flag & 0x04) != 0;

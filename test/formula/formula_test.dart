@@ -35,6 +35,14 @@ void main() {
       return (v as NumberValue).value;
     }
 
+    String numErr(String f) {
+      final wb = build();
+      final cell = wb.getSheetAt(0).createRow(9).createCell(0)
+        ..cellFormula = f;
+      final v = XSSFFormulaEvaluator(wb).evaluate(cell);
+      return (v as ErrorValue).code;
+    }
+
     test('aritmetica e refs', () {
       expect(num_('A1+B1'), 30);
       expect(num_('A1*B1'), 200);
@@ -182,6 +190,159 @@ void main() {
       final c4 = s2.createRow(5).createCell(0)..cellFormula = 'XLOOKUP("B",A1:A3,B1:B3)';
       final v4 = XSSFFormulaEvaluator(wb2).evaluate(c4);
       expect((v4 as NumberValue).value, 200);
+    });
+
+    // ---- Fase seguinte: expansao do motor de formulas ----
+
+    XSSFWorkbook buildStats() {
+      final wb = XSSFWorkbook();
+      final s = wb.createSheet('Sheet1');
+      const vals = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+      for (var r = 0; r < vals.length; r++) {
+        s.createRow(r).createCell(0).setCellValue(vals[r]);
+      }
+      return wb;
+    }
+
+    double numStats(String f) {
+      final wb = buildStats();
+      final cell = wb.getSheetAt(0).createRow(20).createCell(0)..cellFormula = f;
+      final v = XSSFFormulaEvaluator(wb).evaluate(cell);
+      return (v as NumberValue).value;
+    }
+
+    String errStats(String f) {
+      final wb = buildStats();
+      final cell = wb.getSheetAt(0).createRow(20).createCell(0)..cellFormula = f;
+      final v = XSSFFormulaEvaluator(wb).evaluate(cell);
+      return (v as ErrorValue).code;
+    }
+
+    test('Novas Funcoes — Estatistica (SUMPRODUCT/RANK/LARGE/SMALL/MEDIAN/VAR/STDEV)', () {
+      // vals = [2,4,4,4,5,5,7,9]
+      expect(numStats('SUMPRODUCT(A1:A8,A1:A8)'), 232); // soma dos quadrados
+      expect(numStats('MEDIAN(A1:A8)'), 4.5);
+      expect(numStats('LARGE(A1:A8,1)'), 9);
+      expect(numStats('LARGE(A1:A8,2)'), 7);
+      expect(numStats('SMALL(A1:A8,1)'), 2);
+      expect(numStats('RANK(5,A1:A8,0)'), 3); // desc: 7,9 maiores -> rank 3
+      expect(numStats('RANK(5,A1:A8,1)'), 5); // asc: 2,4,4,4 menores -> rank 5
+      expect(numStats('VAR(A1:A8)'), closeTo(4.5714, 0.001));
+      expect(numStats('VARP(A1:A8)'), 4);
+      expect(numStats('STDEV(A1:A8)'), closeTo(2.1381, 0.001));
+      expect(numStats('STDEVP(A1:A8)'), 2);
+
+      // erros esperados
+      expect(errStats('LARGE(A1:A8,100)'), '#NUM!');
+      expect(errStats('SMALL(A1:A8,0)'), '#NUM!');
+      expect(errStats('RANK(999,A1:A8)'), '#N/A');
+    });
+
+    test('COUNTBLANK', () {
+      final wb = build();
+      final s = wb.getSheetAt(0);
+      final c = s.createRow(9).createCell(0)..cellFormula = 'COUNTBLANK(A1:A6)';
+      final v = XSSFFormulaEvaluator(wb).evaluate(c);
+      // A1,A2 preenchidas; A3..A6 em branco
+      expect((v as NumberValue).value, 4);
+    });
+
+    test('Novas Funcoes — Matematica (GCD/LCM/COMBIN/FACT/LOG/LOG10/EXP/ATAN2)', () {
+      expect(num_('GCD(12,18)'), 6);
+      expect(num_('LCM(4,6)'), 12);
+      expect(num_('COMBIN(5,2)'), 10);
+      expect(num_('FACT(5)'), 120);
+      expect(num_('LOG(100,10)'), 2);
+      expect(num_('LOG10(1000)'), closeTo(3, 1e-9));
+      expect(num_('EXP(0)'), 1);
+      expect(num_('ATAN2(1,1)'), closeTo(0.785398, 0.0001));
+
+      // erros esperados
+      expect(numErr('GCD(-4,6)'), '#NUM!');
+      expect(numErr('FACT(-1)'), '#NUM!');
+    });
+
+    test('Novas Funcoes — WEEKDAY & DATEDIF', () {
+      // 01/01/2000 e um sabado (fato conhecido).
+      expect(num_('WEEKDAY(DATE(2000,1,1))'), 7); // tipo1: domingo=1...sabado=7
+      expect(num_('WEEKDAY(DATE(2000,1,1),2)'), 6); // tipo2: segunda=1...domingo=7
+      expect(num_('WEEKDAY(DATE(2000,1,1),3)'), 5); // tipo3: segunda=0...domingo=6
+
+      expect(num_('DATEDIF(DATE(2020,1,1),DATE(2026,7,30),"Y")'), 6);
+      expect(num_('DATEDIF(DATE(2020,1,1),DATE(2026,7,30),"M")'), 78);
+      expect(num_('DATEDIF(DATE(2020,1,1),DATE(2026,7,30),"MD")'), 29);
+      expect(num_('DATEDIF(DATE(2020,1,1),DATE(2026,7,30),"YM")'), 6);
+      expect(num_('DATEDIF(DATE(2020,1,1),DATE(2026,7,30),"YD")'), 210);
+      final start = DateTime.utc(2020, 1, 1);
+      final end = DateTime.utc(2026, 7, 30);
+      expect(num_('DATEDIF(DATE(2020,1,1),DATE(2026,7,30),"D")'),
+          end.difference(start).inDays.toDouble());
+
+      // erro esperado: inicio depois do fim
+      expect(numErr('DATEDIF(DATE(2026,1,1),DATE(2020,1,1),"Y")'), '#NUM!');
+    });
+
+    test('Novas Funcoes — IFS & SWITCH', () {
+      expect(num_('IFS(A1>100,1,A1>5,2,TRUE,3)'), 2); // A1=10
+      final wb = build();
+      final c1 = wb.getSheetAt(0).createRow(9).createCell(0)
+        ..cellFormula = 'SWITCH(2,1,"one",2,"two",3,"three","other")';
+      expect((XSSFFormulaEvaluator(wb).evaluate(c1) as TextValue).value, 'two');
+      final c2 = wb.getSheetAt(0).createRow(9).createCell(1)
+        ..cellFormula = 'SWITCH(5,1,"one",2,"two","other")';
+      expect((XSSFFormulaEvaluator(wb).evaluate(c2) as TextValue).value, 'other');
+
+      // erro esperado: IFS sem nenhuma condicao verdadeira
+      expect(numErr('IFS(FALSE,1)'), '#N/A');
+    });
+
+    test('HLOOKUP', () {
+      final wb = XSSFWorkbook();
+      final s = wb.createSheet('Sheet1');
+      s.createRow(0)
+        ..createCell(0).setCellValue(1.0)
+        ..createCell(1).setCellValue(2.0)
+        ..createCell(2).setCellValue(3.0);
+      s.createRow(1)
+        ..createCell(0).setCellValue('um')
+        ..createCell(1).setCellValue('dois')
+        ..createCell(2).setCellValue('tres');
+      final c = s.createRow(5).createCell(0)
+        ..cellFormula = 'HLOOKUP(2,A1:C2,2,FALSE)';
+      final v = XSSFFormulaEvaluator(wb).evaluate(c);
+      expect((v as TextValue).value, 'dois');
+    });
+
+    test('ROW/COLUMN/ROWS/COLUMNS', () {
+      expect(num_('ROW(B3)'), 3);
+      expect(num_('COLUMN(B3)'), 2);
+      expect(num_('ROWS(A1:A5)'), 5);
+      expect(num_('COLUMNS(A1:C3)'), 3);
+    });
+
+    test('ISERR / IFNA', () {
+      expect(num_('IF(ISERR(1/0),1,0)'), 1);
+      expect(num_('IF(ISERR(NA()),1,0)'), 0); // #N/A nao conta como ISERR
+      expect(num_('IFNA(5,-1)'), 5);
+      final wb = build();
+      final c = wb.getSheetAt(0).createRow(9).createCell(0)
+        ..cellFormula = 'IFNA(NA(),"faltando")';
+      expect((XSSFFormulaEvaluator(wb).evaluate(c) as TextValue).value, 'faltando');
+    });
+
+    test('PROPER & TEXT', () {
+      final wb = build();
+      final c1 = wb.getSheetAt(0).createRow(9).createCell(0)
+        ..cellFormula = 'PROPER("hello world")';
+      expect((XSSFFormulaEvaluator(wb).evaluate(c1) as TextValue).value, 'Hello World');
+
+      final c2 = wb.getSheetAt(0).createRow(9).createCell(1)
+        ..cellFormula = 'TEXT(1234.5,"#,##0.00")';
+      expect((XSSFFormulaEvaluator(wb).evaluate(c2) as TextValue).value, '1,234.50');
+
+      final c3 = wb.getSheetAt(0).createRow(9).createCell(2)
+        ..cellFormula = 'TEXT(DATE(2026,7,30),"dd/mm/yyyy")';
+      expect((XSSFFormulaEvaluator(wb).evaluate(c3) as TextValue).value, '30/07/2026');
     });
   });
 }

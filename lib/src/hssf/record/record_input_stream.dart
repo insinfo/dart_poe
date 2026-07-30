@@ -3,7 +3,6 @@ library;
 
 import 'dart:typed_data';
 
-import '../../common/io/little_endian.dart';
 import '../../common/io/little_endian_input.dart';
 
 class RecordInputStream implements LittleEndianInput {

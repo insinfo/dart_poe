@@ -32,6 +32,9 @@ export 'src/hssf/usermodel/hssf_workbook.dart';
 export 'src/hssf/usermodel/hssf_sheet.dart';
 export 'src/hssf/usermodel/hssf_row.dart';
 export 'src/hssf/usermodel/hssf_cell.dart';
+export 'src/hssf/usermodel/hssf_cell_style.dart';
+export 'src/hssf/usermodel/hssf_font.dart';
+export 'src/hssf/model/hssf_styles_table.dart';
 
 // ---- Tipos e enums do modelo ----
 export 'src/ss/usermodel/cell_type.dart';

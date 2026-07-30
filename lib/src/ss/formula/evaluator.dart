@@ -426,6 +426,28 @@ class FormulaEvaluator {
         if (dt == null) throw const FormulaError('#VALUE!');
         final lastDay = DateTime.utc(dt.year, dt.month + m + 1, 0);
         return NumVal(DateUtil.getExcelDate(lastDay));
+      case 'WEEKDAY':
+        final dt = DateUtil.getJavaDate(_asNumber(_eval(_arg(args, 0))));
+        if (dt == null) throw const FormulaError('#VALUE!');
+        final type = args.length >= 2 ? _asNumber(_eval(args[1])).toInt() : 1;
+        final dw = dt.weekday; // Dart: Segunda=1 ... Domingo=7
+        switch (type) {
+          case 1:
+            return NumVal(((dw % 7) + 1).toDouble()); // Domingo=1 ... Sabado=7
+          case 2:
+            return NumVal(dw.toDouble()); // Segunda=1 ... Domingo=7
+          case 3:
+            return NumVal((dw - 1).toDouble()); // Segunda=0 ... Domingo=6
+          default:
+            throw const FormulaError('#NUM!');
+        }
+      case 'DATEDIF':
+        final start = DateUtil.getJavaDate(_asNumber(_eval(_arg(args, 0))));
+        final end = DateUtil.getJavaDate(_asNumber(_eval(_arg(args, 1))));
+        final unit = _asString(_eval(_arg(args, 2))).toUpperCase();
+        if (start == null || end == null) throw const FormulaError('#VALUE!');
+        if (start.isAfter(end)) throw const FormulaError('#NUM!');
+        return NumVal(_dateDif(start, end, unit).toDouble());
 
       // ---- Matemática & Estatística Condicional ----
       case 'SUMIF':
@@ -482,6 +504,79 @@ class FormulaEvaluator {
         return NumVal(math.acos(_asNumber(_eval(_arg(args, 0)))));
       case 'ATAN':
         return NumVal(math.atan(_asNumber(_eval(_arg(args, 0)))));
+      case 'ATAN2':
+        final x = _asNumber(_eval(_arg(args, 0)));
+        final y = _asNumber(_eval(_arg(args, 1)));
+        if (x == 0 && y == 0) throw const FormulaError('#DIV/0!');
+        return NumVal(math.atan2(y, x));
+      case 'LOG':
+        final n = _asNumber(_eval(_arg(args, 0)));
+        final base = args.length >= 2 ? _asNumber(_eval(args[1])) : 10.0;
+        if (n <= 0 || base <= 0 || base == 1) throw const FormulaError('#NUM!');
+        return NumVal(math.log(n) / math.log(base));
+      case 'LOG10':
+        final n = _asNumber(_eval(_arg(args, 0)));
+        if (n <= 0) throw const FormulaError('#NUM!');
+        return NumVal(math.log(n) / math.ln10);
+      case 'EXP':
+        return NumVal(math.exp(_asNumber(_eval(_arg(args, 0)))));
+      case 'FACT':
+        final n = _asNumber(_eval(_arg(args, 0)));
+        if (n < 0) throw const FormulaError('#NUM!');
+        final ni = n.floor();
+        var result = 1.0;
+        for (var i = 2; i <= ni; i++) {
+          result *= i;
+        }
+        return NumVal(result);
+      case 'COMBIN':
+        final n = _asNumber(_eval(_arg(args, 0))).toInt();
+        final k = _asNumber(_eval(_arg(args, 1))).toInt();
+        if (n < 0 || k < 0 || k > n) throw const FormulaError('#NUM!');
+        return NumVal(_combin(n, k));
+      case 'GCD':
+        final ns = _intsFromArgs(args);
+        if (ns.isEmpty) throw const FormulaError('#VALUE!');
+        return NumVal(ns.reduce(_gcd).toDouble());
+      case 'LCM':
+        final ns = _intsFromArgs(args);
+        if (ns.isEmpty) throw const FormulaError('#VALUE!');
+        return NumVal(ns.reduce(_lcm).toDouble());
+
+      // ---- Estatística ----
+      case 'SUMPRODUCT':
+        return _sumProduct(args);
+      case 'COUNTBLANK':
+        var c = 0;
+        for (final cell in _flatten(_eval(_arg(args, 0)))) {
+          if (cell is BlankVal) {
+            c++;
+          } else if (cell is StrVal && cell.value.isEmpty) {
+            c++;
+          }
+        }
+        return NumVal(c.toDouble());
+      case 'RANK':
+        return _rank(args);
+      case 'LARGE':
+        return _largeSmall(args, largest: true);
+      case 'SMALL':
+        return _largeSmall(args, largest: false);
+      case 'MEDIAN':
+        final ns = _numbersFromArgs(args)..sort();
+        if (ns.isEmpty) throw const FormulaError('#NUM!');
+        final mid = ns.length ~/ 2;
+        return NumVal(ns.length.isOdd
+            ? ns[mid]
+            : (ns[mid - 1] + ns[mid]) / 2);
+      case 'VAR':
+        return NumVal(_variance(_numbersFromArgs(args), sample: true));
+      case 'VARP':
+        return NumVal(_variance(_numbersFromArgs(args), sample: false));
+      case 'STDEV':
+        return NumVal(math.sqrt(_variance(_numbersFromArgs(args), sample: true)));
+      case 'STDEVP':
+        return NumVal(math.sqrt(_variance(_numbersFromArgs(args), sample: false)));
 
       // ---- Texto ----
       case 'REPLACE':
@@ -532,6 +627,12 @@ class FormulaEvaluator {
       case 'T':
         final v = _eval(_arg(args, 0));
         return v is StrVal ? v : const StrVal('');
+      case 'PROPER':
+        return StrVal(_proper(_asString(_eval(_arg(args, 0)))));
+      case 'TEXT':
+        final v = _eval(_arg(args, 0));
+        final fmt = _asString(_eval(_arg(args, 1)));
+        return StrVal(_textFormat(v, fmt));
 
       // ---- Informação & Lógica ----
       case 'ISBLANK':
@@ -557,6 +658,22 @@ class FormulaEvaluator {
         } on FormulaError catch (e) {
           return BoolVal(e.code == '#N/A');
         }
+      case 'ISERR':
+        try {
+          final v = _eval(_arg(args, 0));
+          return BoolVal(v is ErrVal && v.code != '#N/A');
+        } on FormulaError catch (e) {
+          return BoolVal(e.code != '#N/A');
+        }
+      case 'IFNA':
+        try {
+          final v = _eval(_arg(args, 0));
+          if (v is ErrVal && v.code == '#N/A') return _eval(_arg(args, 1));
+          return v;
+        } on FormulaError catch (e) {
+          if (e.code == '#N/A') return _eval(_arg(args, 1));
+          rethrow;
+        }
       case 'NA':
         return const ErrVal('#N/A');
       case 'N':
@@ -578,6 +695,38 @@ class FormulaEvaluator {
         return _eval(args[idx]);
       case 'XLOOKUP':
         return _xlookup(args);
+      case 'HLOOKUP':
+        return _hlookup(args);
+      case 'IFS':
+        if (args.isEmpty || args.length % 2 != 0) {
+          throw const FormulaError('#VALUE!');
+        }
+        for (var i = 0; i < args.length; i += 2) {
+          if (_asBool(_eval(args[i]))) return _eval(args[i + 1]);
+        }
+        throw const FormulaError('#N/A');
+      case 'SWITCH':
+        if (args.length < 3) throw const FormulaError('#VALUE!');
+        final target = _eval(_arg(args, 0));
+        var i = 1;
+        for (; i + 1 < args.length; i += 2) {
+          final caseVal = _eval(args[i]);
+          if (_compare(target, caseVal) == 0) return _eval(args[i + 1]);
+        }
+        if (i < args.length) return _eval(args[i]); // valor padrao
+        throw const FormulaError('#N/A');
+
+      // ---- Referência ----
+      case 'ROW':
+        if (args.isEmpty) throw const FormulaError('#VALUE!');
+        return NumVal(_rowOf(_arg(args, 0)).toDouble());
+      case 'COLUMN':
+        if (args.isEmpty) throw const FormulaError('#VALUE!');
+        return NumVal(_colOf(_arg(args, 0)).toDouble());
+      case 'ROWS':
+        return NumVal(_dimsOf(_arg(args, 0)).$1.toDouble());
+      case 'COLUMNS':
+        return NumVal(_dimsOf(_arg(args, 0)).$2.toDouble());
       default:
         throw const FormulaError('#NAME?');
     }
@@ -856,5 +1005,296 @@ class FormulaEvaluator {
     }
     if (args.length >= 4) return _eval(args[3]);
     throw const FormulaError('#N/A');
+  }
+
+  EvalValue _hlookup(List<Expr> args) {
+    final key = _eval(_arg(args, 0));
+    final table = _eval(_arg(args, 1));
+    final rowIdx = _asNumber(_eval(_arg(args, 2))).toInt();
+    final approx = args.length < 4 || _asBool(_eval(args[3]));
+    if (table is! RangeVal) throw const FormulaError('#VALUE!');
+    if (rowIdx < 1) throw const FormulaError('#VALUE!');
+    if (table.rows.isEmpty) throw const FormulaError('#N/A');
+
+    int? matchCol;
+    final headerRow = table.rows[0];
+    for (var c = 0; c < headerRow.length; c++) {
+      final cell = headerRow[c];
+      final cmp = _compare(cell, key);
+      if (!approx) {
+        if (cmp == 0) {
+          matchCol = c;
+          break;
+        }
+      } else {
+        if (cmp <= 0) {
+          matchCol = c; // maior valor <= key (assume ordenado)
+        } else {
+          break;
+        }
+      }
+    }
+    if (matchCol == null) throw const FormulaError('#N/A');
+    if (rowIdx > table.rows.length) throw const FormulaError('#REF!');
+    return table.rows[rowIdx - 1][matchCol];
+  }
+
+  // ---- Referência (ROW/COLUMN/ROWS/COLUMNS) ----
+  // Observacao: ROW()/COLUMN() sem argumento exigiriam saber qual celula esta
+  // sendo avaliada; o FormulaContext atual nao expoe essa informacao, entao
+  // so a forma com referencia explicita e suportada (fiel ao Excel para esse
+  // uso; a forma sem args lanca #VALUE!).
+  int _rowOf(Expr e) {
+    switch (e) {
+      case RefExpr(:final row):
+        return row + 1;
+      case RangeExpr(:final r1, :final r2):
+        return math.min(r1, r2) + 1;
+      default:
+        throw const FormulaError('#VALUE!');
+    }
+  }
+
+  int _colOf(Expr e) {
+    switch (e) {
+      case RefExpr(:final col):
+        return col + 1;
+      case RangeExpr(:final c1, :final c2):
+        return math.min(c1, c2) + 1;
+      default:
+        throw const FormulaError('#VALUE!');
+    }
+  }
+
+  (int, int) _dimsOf(Expr e) {
+    switch (e) {
+      case RefExpr():
+        return (1, 1);
+      case RangeExpr(:final r1, :final r2, :final c1, :final c2):
+        final rows = (r1 > r2 ? r1 - r2 : r2 - r1) + 1;
+        final cols = (c1 > c2 ? c1 - c2 : c2 - c1) + 1;
+        return (rows, cols);
+      default:
+        throw const FormulaError('#VALUE!');
+    }
+  }
+
+  // ---- Estatística: helpers ----
+
+  /// Coercao usada por SUMPRODUCT: texto nao numerico e tratado como 0
+  /// (diferente de _asNumber, que lancaria #VALUE!); erro sempre propaga.
+  double _sumProductCoerce(EvalValue v) {
+    if (v is NumVal) return v.value;
+    if (v is BoolVal) return v.value ? 1 : 0;
+    if (v is ErrVal) throw FormulaError(v.code);
+    return 0; // StrVal nao numerico ou BlankVal
+  }
+
+  EvalValue _sumProduct(List<Expr> args) {
+    if (args.isEmpty) throw const FormulaError('#VALUE!');
+    final arrays = args.map((a) => _flatten(_eval(a))).toList();
+    final len = arrays[0].length;
+    for (final arr in arrays) {
+      if (arr.length != len) throw const FormulaError('#VALUE!');
+    }
+    var total = 0.0;
+    for (var i = 0; i < len; i++) {
+      var prod = 1.0;
+      for (final arr in arrays) {
+        prod *= _sumProductCoerce(arr[i]);
+      }
+      total += prod;
+    }
+    return NumVal(total);
+  }
+
+  EvalValue _rank(List<Expr> args) {
+    final number = _asNumber(_eval(_arg(args, 0)));
+    final arr = _flatten(_eval(_arg(args, 1)))
+        .whereType<NumVal>()
+        .map((e) => e.value)
+        .toList();
+    final order = args.length >= 3 ? _asNumber(_eval(args[2])) : 0;
+    if (!arr.contains(number)) throw const FormulaError('#N/A');
+    final rank = order == 0
+        ? arr.where((v) => v > number).length + 1
+        : arr.where((v) => v < number).length + 1;
+    return NumVal(rank.toDouble());
+  }
+
+  EvalValue _largeSmall(List<Expr> args, {required bool largest}) {
+    final arr = _flatten(_eval(_arg(args, 0)))
+        .whereType<NumVal>()
+        .map((e) => e.value)
+        .toList()
+      ..sort();
+    final k = _asNumber(_eval(_arg(args, 1))).toInt();
+    if (k < 1 || k > arr.length) throw const FormulaError('#NUM!');
+    return NumVal(largest ? arr[arr.length - k] : arr[k - 1]);
+  }
+
+  double _variance(List<double> ns, {required bool sample}) {
+    final minCount = sample ? 2 : 1;
+    if (ns.length < minCount) throw const FormulaError('#DIV/0!');
+    final mean = ns.reduce((a, b) => a + b) / ns.length;
+    final sq = ns.map((v) => (v - mean) * (v - mean)).reduce((a, b) => a + b);
+    return sq / (ns.length - (sample ? 1 : 0));
+  }
+
+  List<int> _intsFromArgs(List<Expr> args) {
+    return _numbersFromArgs(args).map((v) {
+      if (v < 0 || v != v.truncateToDouble()) throw const FormulaError('#NUM!');
+      return v.toInt();
+    }).toList();
+  }
+
+  static int _gcd(int a, int b) {
+    a = a.abs();
+    b = b.abs();
+    while (b != 0) {
+      final t = b;
+      b = a % b;
+      a = t;
+    }
+    return a;
+  }
+
+  static int _lcm(int a, int b) {
+    if (a == 0 || b == 0) return 0;
+    return (a ~/ _gcd(a, b) * b).abs();
+  }
+
+  static double _combin(int n, int k) {
+    var kk = k;
+    if (kk > n - kk) kk = n - kk;
+    var result = 1.0;
+    for (var i = 0; i < kk; i++) {
+      result = result * (n - i) / (i + 1);
+    }
+    return result.roundToDouble();
+  }
+
+  // ---- Datas: helper DATEDIF ----
+
+  static int _dateDif(DateTime start, DateTime end, String unit) {
+    switch (unit) {
+      case 'Y':
+        var y = end.year - start.year;
+        if (end.month < start.month ||
+            (end.month == start.month && end.day < start.day)) {
+          y--;
+        }
+        return y;
+      case 'M':
+        var m = (end.year - start.year) * 12 + (end.month - start.month);
+        if (end.day < start.day) m--;
+        return m;
+      case 'D':
+        return end.difference(start).inDays;
+      case 'MD':
+        var d = end.day - start.day;
+        if (d < 0) {
+          final prevMonthLastDay = DateTime.utc(end.year, end.month, 0);
+          d += prevMonthLastDay.day;
+        }
+        return d;
+      case 'YM':
+        var m = end.month - start.month;
+        if (end.day < start.day) m--;
+        if (m < 0) m += 12;
+        return m;
+      case 'YD':
+        var sameYearStart = DateTime.utc(end.year, start.month, start.day);
+        if (sameYearStart.isAfter(end)) {
+          sameYearStart = DateTime.utc(end.year - 1, start.month, start.day);
+        }
+        return end.difference(sameYearStart).inDays;
+      default:
+        throw const FormulaError('#NUM!');
+    }
+  }
+
+  // ---- Texto: helpers PROPER/TEXT ----
+
+  static String _proper(String s) {
+    final buf = StringBuffer();
+    var newWord = true;
+    for (final ch in s.split('')) {
+      if (RegExp(r'[a-zA-Z]').hasMatch(ch)) {
+        buf.write(newWord ? ch.toUpperCase() : ch.toLowerCase());
+        newWord = false;
+      } else {
+        buf.write(ch);
+        newWord = true;
+      }
+    }
+    return buf.toString();
+  }
+
+  String _textFormat(EvalValue v, String fmt) {
+    if (DateUtil.isADateFormat(1, fmt)) {
+      final serial = _asNumber(v);
+      final dt = DateUtil.getJavaDate(serial);
+      if (dt == null) throw const FormulaError('#VALUE!');
+      return _dateFormatToken(dt, fmt);
+    }
+    return _numberFormatToken(_asNumber(v), fmt);
+  }
+
+  /// Substituicao simplificada de tokens de data (yyyy/yy/mm/dd/hh/ss e as
+  /// variantes de 1 digito). Nao trata nomes de mes/dia por extenso.
+  static String _dateFormatToken(DateTime dt, String fmt) {
+    var result = fmt;
+    result = result.replaceAll('yyyy', dt.year.toString().padLeft(4, '0'));
+    result =
+        result.replaceAll('yy', (dt.year % 100).toString().padLeft(2, '0'));
+    result = result.replaceAll('mm', dt.month.toString().padLeft(2, '0'));
+    result = result.replaceAll('dd', dt.day.toString().padLeft(2, '0'));
+    result = result.replaceAll('hh', dt.hour.toString().padLeft(2, '0'));
+    result = result.replaceAll('ss', dt.second.toString().padLeft(2, '0'));
+    result = result.replaceAll('m', dt.month.toString());
+    result = result.replaceAll('d', dt.day.toString());
+    result = result.replaceAll('y', dt.year.toString());
+    result = result.replaceAll('h', dt.hour.toString());
+    result = result.replaceAll('s', dt.second.toString());
+    return result;
+  }
+
+  /// Formatacao numerica simplificada: reconhece '%', separador de milhar
+  /// ',' e numero de casas decimais a partir dos '0'/'#' apos o ponto.
+  static String _numberFormatToken(double value, String fmt) {
+    var v = value;
+    var f = fmt;
+    var percent = false;
+    if (f.contains('%')) {
+      percent = true;
+      v = v * 100;
+      f = f.replaceAll('%', '');
+    }
+    final thousands = f.contains(',');
+    f = f.replaceAll(',', '');
+    var decimals = 0;
+    final dotIdx = f.indexOf('.');
+    if (dotIdx >= 0) {
+      decimals = f.substring(dotIdx + 1).replaceAll(RegExp(r'[^0#]'), '').length;
+    }
+    var s = v.toStringAsFixed(decimals);
+    if (thousands) s = _addThousands(s);
+    return percent ? '$s%' : s;
+  }
+
+  static String _addThousands(String s) {
+    final neg = s.startsWith('-');
+    final body = neg ? s.substring(1) : s;
+    final parts = body.split('.');
+    final intPart = parts[0];
+    final buf = StringBuffer();
+    for (var i = 0; i < intPart.length; i++) {
+      if (i > 0 && (intPart.length - i) % 3 == 0) buf.write(',');
+      buf.write(intPart[i]);
+    }
+    var result = buf.toString();
+    if (parts.length > 1) result += '.${parts[1]}';
+    return neg ? '-$result' : result;
   }
 }

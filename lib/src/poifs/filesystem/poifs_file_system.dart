@@ -6,7 +6,6 @@ import 'dart:typed_data';
 import '../../common/io/little_endian.dart';
 import '../property/property.dart';
 import '../property/property_table.dart';
-import '../storage/bat_block.dart';
 import '../storage/header_block.dart';
 import 'document_input_stream.dart';
 import 'file_magic.dart';
@@ -121,7 +120,9 @@ class POIFSFileSystem {
 
       if (curr >= _fat.length) break;
       final next = _fat[curr];
-      if (next < 0 || next >= BATConstants.endOfChain) break;
+      // Sentinelas do CFB (ENDOFCHAIN=-2, FREESECT=-1, FATSECT=-3, DIFSECT=-4)
+      // sao todos negativos; ponteiros validos sao >= 0.
+      if (next < 0) break;
       curr = next;
     }
     return builder.toBytes();
@@ -146,7 +147,7 @@ class POIFSFileSystem {
 
       if (curr >= _miniFat.length) break;
       final next = _miniFat[curr];
-      if (next < 0 || next >= BATConstants.endOfChain) break;
+      if (next < 0) break; // sentinelas CFB sao negativos; ponteiros validos >= 0
       curr = next;
     }
     final result = builder.toBytes();

@@ -56,7 +56,6 @@ class HSSFSheet implements Sheet {
   @override
   double? getColumnWidth(int columnIndex) => null;
 
-  @override
   Drawing createDrawingPatriarch() {
     throw UnsupportedError('Desenhos em .xls (ddf/Escher) nao implementados nesta fatia');
   }

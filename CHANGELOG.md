@@ -5,6 +5,46 @@ Ver `docs/08-roadmap.md` para o plano por fase.
 
 ## [Não lançado]
 
+### Adicionado (HSSF — estilos, fórmulas BIFF e mais funções XSSF)
+- **Estilos HSSF (`.xls`) ligados de ponta a ponta**: `HSSFFontRecord` (0x0031), `ExtendedFormatRecord`
+  (0x00E0), `FormatRecord` (0x041E), `PaletteRecord` (0x0092) e `StyleRecord` (0x0293) registrados no
+  `RecordFactory`. `HSSFWorkbook` ganhou o campo `stylesTable` (`HSSFStylesTable`): `fromBytes`
+  reconstrói a tabela real de fontes/formatos/XFs/paleta a partir dos records globais (com fallback
+  para os defaults quando o arquivo não traz nenhum); cada célula lida (Label/Number/RK/MulRK/
+  MulBlank/Formula/Blank) recebe `cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex)`.
+  `createCellStyle()`/`createFont()`/`createDataFormat()` deixaram de lançar `UnsupportedError` e
+  passam a operar sobre a tabela real; `saveToBytes()` emite os records FONT*/FORMAT*/XF*/PALETTE
+  logo após o BOF e grava o `xfIndex` real de cada célula (em vez de um valor fixo). Exportados no
+  barrel `lib/poe.dart`: `hssf_cell_style.dart`, `hssf_font.dart`, `hssf_styles_table.dart`.
+- **Fórmulas BIFF reais (tokens Ptg) em `.xls`**: `FormulaRecord` agora carrega os bytes crus do
+  campo `rgce` (`tokenBytes`), com parse fiel de `chn`/`cce`/tokens e serialização simétrica. Na
+  leitura, `HSSFWorkbook` decodifica os tokens via `decodePtgBytesToFormula` + `exprToFormula` e
+  popula a célula com a fórmula textual real (`cellFormula` deixa de expor só o valor em cache); na
+  escrita, tenta codificar a fórmula textual de volta para tokens Ptg (`parseFormula` +
+  `encodeFormulaToPtgBytes`), com fallback silencioso (grava só o valor, como antes) quando a
+  fórmula usa recurso fora do escopo atual do codec (referência/intervalo 3D, função não mapeada).
+- **Novas funções de fórmula (motor `ss/formula`, disponíveis via `XSSFFormulaEvaluator`)**:
+  `WEEKDAY`, `DATEDIF` (modos Y/M/D/MD/YM/YD), `IFS`, `SWITCH`, `HLOOKUP`, `ROW`, `COLUMN`, `ROWS`,
+  `COLUMNS`, `ISERR`, `IFNA`, `PROPER`, `TEXT` (com máscara de número e de data).
+
+### Adicionado (HSSF/.xls — records de célula)
+- **Records BIFF de célula**: `RKRecord` (0x027E), `MulRKRecord` (0x00BD), `MulBlankRecord`
+  (0x00BE) e `LabelRecord` (0x0204), com parse + serialize (round-trip) e wiring no
+  `RecordFactory` e no leitor de planilhas do `HSSFWorkbook`.
+- **`decodeRk`** (porte de `RKUtil.decodeNumber`): reconstrói o double IEEE754 via `ByteData`
+  em vez do `<<34` do POI, para funcionar também na **web** (int de 53 bits). `.xls` reais do POI
+  passam a ler bem mais células (texto via Label/LabelSST + números via RK/MulRK/Number).
+- `RecordFactory.createRecords` encerra no padding de zeros (sid 0), evitando records espúrios.
+
+### Corrigido
+- **POIFS (OLE2/CFB)**: a condição de término da cadeia FAT/mini-FAT era `next >= endOfChain`
+  (`endOfChain == -2`), que interrompia a cadeia no **primeiro setor** para qualquer ponteiro
+  válido (≥ 0). Corrigido para `next < 0` (todos os sentinelas do CFB são negativos). Isso
+  destravou a leitura de streams com mais de um (mini)setor — `.xls` reais do POI agora abrem.
+- **HSSF `FormulaRecord`**: `dataSize` (16) não batia com os bytes serializados; ajustado para o
+  layout BIFF8 fiel (`rw/col/ixfe/result/grbit/chn/cce` = 22 bytes).
+- Removidos 6 avisos do analyzer (imports não usados e `@override` em métodos fora das interfaces).
+
 ### Adicionado
 - **Fase 8.0 — Fundação**
   - Estrutura `lib/src/{common,ss,ooxml,xssf}`.

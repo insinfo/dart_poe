@@ -10,6 +10,7 @@ import 'record.dart';
 import 'record_input_stream.dart';
 import 'row_record.dart';
 import 'sst_record.dart';
+import 'style_records.dart';
 import 'unknown_record.dart';
 
 class RecordFactory {
@@ -35,10 +36,28 @@ class RecordFactory {
         return BlankRecord.parse(ris);
       case FormulaRecord.recordSid:
         return FormulaRecord.parse(ris);
+      case RKRecord.recordSid:
+        return RKRecord.parse(ris);
+      case MulRKRecord.recordSid:
+        return MulRKRecord.parse(ris);
+      case MulBlankRecord.recordSid:
+        return MulBlankRecord.parse(ris);
+      case LabelRecord.recordSid:
+        return LabelRecord.parse(ris);
       case RowRecord.recordSid:
         return RowRecord.parse(ris);
       case DimensionsRecord.recordSid:
         return DimensionsRecord.parse(ris);
+      case HSSFFontRecord.recordSid:
+        return HSSFFontRecord.parse(ris);
+      case ExtendedFormatRecord.recordSid:
+        return ExtendedFormatRecord.parse(ris);
+      case FormatRecord.recordSid:
+        return FormatRecord.parse(ris);
+      case PaletteRecord.recordSid:
+        return PaletteRecord.parse(ris);
+      case StyleRecord.recordSid:
+        return StyleRecord.parse(ris);
       default:
         return UnknownRecord(sid, ris.readRemainder());
     }
@@ -49,6 +68,9 @@ class RecordFactory {
     final records = <Record>[];
     while (ris.hasNextRecord()) {
       ris.nextRecord();
+      // sid 0 nao e um record BIFF valido: e o padding de zeros que preenche o
+      // documento ate o limite de setor. Encerra a leitura.
+      if (ris.sid == 0) break;
       records.add(createRecord(ris));
     }
     return records;
