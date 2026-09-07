@@ -15,6 +15,7 @@ abstract class LittleEndianInput {
   void readFully(Uint8List buffer, [int off = 0, int? len]);
   void readPlain(Uint8List buffer, [int off = 0, int? len]);
   int get available;
+  int? peekUShort() => null;
 }
 
 class LittleEndianByteArrayInputStream implements LittleEndianInput {
@@ -27,6 +28,12 @@ class LittleEndianByteArrayInputStream implements LittleEndianInput {
         _endIndex = length == null ? _buf.length : offset + length;
 
   int get readIndex => _readIndex;
+
+  @override
+  int? peekUShort() {
+    if (available < 2) return null;
+    return LittleEndian.getUShort(_buf, _readIndex);
+  }
 
   @override
   int get available => _endIndex - _readIndex;

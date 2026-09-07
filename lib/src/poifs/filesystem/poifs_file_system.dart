@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import '../../common/io/little_endian.dart';
 import '../property/property.dart';
 import '../property/property_table.dart';
+import '../storage/bat_block.dart';
 import '../storage/header_block.dart';
 import 'document_input_stream.dart';
 import 'file_magic.dart';
@@ -188,5 +189,197 @@ class POIFSFileSystem {
     }
 
     return DocumentInputStream(entry, data);
+  }
+
+  /// Lê os dados binários brutos de uma entrada [Property].
+  Uint8List getPropertyData(Property entry) {
+    final sectorSize = header.bigBlockSize;
+    if (entry.size < 4096) {
+      return readMiniSectorChain(entry.startBlock, entry.size);
+    } else {
+      final fullData = readSectorChain(entry.startBlock, sectorSize);
+      return fullData.length > entry.size ? fullData.sublist(0, entry.size) : fullData;
+    }
+  }
+
+  /// Cria um arquivo binário OLE2/CFB a partir de um mapa de entradas {nome: bytes}.
+  /// Suporta múltiplos streams com particionamento automático entre setores padrão (512B)
+  /// e mini-setores (64B) para streams < 4096 bytes.
+  static Uint8List createPackage(Map<String, Uint8List> streams) {
+    const sectorSize = 512;
+    const miniSectorSize = 64;
+    const miniCutoff = 4096;
+
+    final miniStreams = <String, Uint8List>{};
+    for (final entry in streams.entries) {
+      if (entry.value.length < miniCutoff && entry.value.isNotEmpty) {
+        miniStreams[entry.key] = entry.value;
+      }
+    }
+
+    final miniStreamBuilder = BytesBuilder(copy: false);
+    final miniFatValues = <int>[];
+    final miniStartBlocks = <String, int>{};
+
+    for (final entry in miniStreams.entries) {
+      final data = entry.value;
+      final start = miniFatValues.length;
+      miniStartBlocks[entry.key] = start;
+      final numBlocks = (data.length + miniSectorSize - 1) ~/ miniSectorSize;
+      for (var i = 0; i < numBlocks - 1; i++) {
+        miniFatValues.add(start + i + 1);
+      }
+      miniFatValues.add(BATConstants.endOfChain);
+
+      final padded = Uint8List(numBlocks * miniSectorSize);
+      padded.setRange(0, data.length, data);
+      miniStreamBuilder.add(padded);
+    }
+
+    final rawMiniStream = miniStreamBuilder.toBytes();
+    final paddedMiniStreamLength =
+        (rawMiniStream.length + sectorSize - 1) ~/ sectorSize * sectorSize;
+    final miniStreamBytes = Uint8List(paddedMiniStreamLength);
+    miniStreamBytes.setRange(0, rawMiniStream.length, rawMiniStream);
+
+    final root = RootProperty(
+      startBlock: -2,
+      size: rawMiniStream.length,
+    );
+
+    final docProps = <DocumentProperty>[];
+    for (final entry in streams.entries) {
+      final name = entry.key;
+      final data = entry.value;
+      if (data.isEmpty) {
+        docProps.add(DocumentProperty(name: name, startBlock: -2, size: 0));
+      } else if (data.length < miniCutoff) {
+        docProps.add(DocumentProperty(
+          name: name,
+          startBlock: miniStartBlocks[name]!,
+          size: data.length,
+        ));
+      } else {
+        docProps.add(DocumentProperty(
+          name: name,
+          startBlock: -2,
+          size: data.length,
+        ));
+      }
+    }
+
+    if (docProps.isNotEmpty) {
+      root.childPropertyIndex = 1;
+      for (var i = 0; i < docProps.length - 1; i++) {
+        docProps[i].nextChildIndex = i + 2;
+      }
+      docProps.last.nextChildIndex = -1;
+    }
+
+    final allProperties = <Property>[root, ...docProps];
+    while (allProperties.length % 4 != 0) {
+      allProperties.add(EmptyProperty(name: ''));
+    }
+
+    final sectors = <Uint8List>[];
+    final fatChain = <int>[];
+
+    int allocateChain(Uint8List data) {
+      if (data.isEmpty) return -2;
+      final start = sectors.length;
+      final numSecs = (data.length + sectorSize - 1) ~/ sectorSize;
+      for (var i = 0; i < numSecs; i++) {
+        final sec = Uint8List(sectorSize);
+        final srcStart = i * sectorSize;
+        final srcEnd = (srcStart + sectorSize <= data.length)
+            ? srcStart + sectorSize
+            : data.length;
+        sec.setRange(0, srcEnd - srcStart, data.sublist(srcStart, srcEnd));
+        sectors.add(sec);
+
+        final nextSec =
+            (i == numSecs - 1) ? BATConstants.endOfChain : (start + i + 1);
+        fatChain.add(nextSec);
+      }
+      return start;
+    }
+
+    for (final doc in docProps) {
+      final data = streams[doc.name]!;
+      if (data.length >= miniCutoff) {
+        doc.startBlock = allocateChain(data);
+      }
+    }
+
+    if (rawMiniStream.isNotEmpty) {
+      root.startBlock = allocateChain(miniStreamBytes);
+    } else {
+      root.startBlock = -2;
+    }
+
+    final propBytesBuilder = BytesBuilder(copy: false);
+    for (final p in allProperties) {
+      propBytesBuilder.add(p.toBytes());
+    }
+    final propertyStart = allocateChain(propBytesBuilder.toBytes());
+
+    var sbatStart = -2;
+    var sbatCount = 0;
+    if (miniFatValues.isNotEmpty) {
+      final numMiniFatSectors = (miniFatValues.length + 127) ~/ 128;
+      sbatStart = sectors.length;
+      sbatCount = numMiniFatSectors;
+      for (var i = 0; i < numMiniFatSectors; i++) {
+        final chunk = miniFatValues.sublist(
+          i * 128,
+          (i + 1) * 128 <= miniFatValues.length
+              ? (i + 1) * 128
+              : miniFatValues.length,
+        );
+        sectors.add(BATBlock(chunk).toBytes(sectorSize));
+        final nextSec = (i == numMiniFatSectors - 1)
+            ? BATConstants.endOfChain
+            : (sbatStart + i + 1);
+        fatChain.add(nextSec);
+      }
+    }
+
+    var numFatSectors = (sectors.length + 1 + 127) ~/ 128;
+    while ((sectors.length + numFatSectors + 127) ~/ 128 > numFatSectors) {
+      numFatSectors++;
+    }
+
+    final fatStartSector = sectors.length;
+    final fatSectorIndices = <int>[];
+    for (var i = 0; i < numFatSectors; i++) {
+      fatSectorIndices.add(fatStartSector + i);
+      fatChain.add(BATConstants.fatSector);
+    }
+
+    for (var i = 0; i < numFatSectors; i++) {
+      final chunk = fatChain.sublist(
+        i * 128,
+        (i + 1) * 128 <= fatChain.length ? (i + 1) * 128 : fatChain.length,
+      );
+      sectors.add(BATBlock(chunk).toBytes(sectorSize));
+    }
+
+    final header = HeaderBlock(
+      bigBlockSize: sectorSize,
+      bATCount: numFatSectors,
+      propertyStart: propertyStart,
+      sbatStart: sbatStart,
+      sbatCount: sbatCount,
+      xbatStart: -2,
+      xbatCount: 0,
+      bATArray: fatSectorIndices,
+    );
+
+    final out = BytesBuilder(copy: false);
+    out.add(header.toBytes());
+    for (final s in sectors) {
+      out.add(s);
+    }
+    return out.toBytes();
   }
 }

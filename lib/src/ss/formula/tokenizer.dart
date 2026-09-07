@@ -35,6 +35,9 @@ enum TokenKind {
 
   /// `!` (separador planilha!célula).
   bang,
+
+  /// Referência estruturada de tabela do Excel (ex.: `Tabela1[Coluna]`, `[@Coluna]`).
+  structuredRef,
 }
 
 /// Token com texto cru e posição original em code units.
@@ -176,9 +179,43 @@ List<Token> tokenize(String src, {String decimal = '.', String argSep = ','}) {
       while (j < src.length && _isNamePart(src.codeUnitAt(j))) {
         j++;
       }
+      // Se seguido de '[' (permitindo espaços), é uma referência estruturada de tabela
+      var k = j;
+      while (k < src.length && (src.codeUnitAt(k) == 0x20 || src.codeUnitAt(k) == 0x09)) {
+        k++;
+      }
+      if (k < src.length && src.codeUnitAt(k) == 0x5B) {
+        var depth = 1;
+        var m = k + 1;
+        while (m < src.length && depth > 0) {
+          if (src.codeUnitAt(m) == 0x5B) depth++;
+          if (src.codeUnitAt(m) == 0x5D) depth--;
+          m++;
+        }
+        if (depth == 0) {
+          tokens.add(Token(TokenKind.structuredRef, src.substring(i, m), i));
+          i = m;
+          continue;
+        }
+      }
       tokens.add(Token(TokenKind.name, src.substring(i, j), i));
       i = j;
       continue;
+    }
+    // Referência estruturada não qualificada (ex.: `[Coluna]`, `[@Coluna]`).
+    if (c == 0x5B) {
+      var depth = 1;
+      var m = i + 1;
+      while (m < src.length && depth > 0) {
+        if (src.codeUnitAt(m) == 0x5B) depth++;
+        if (src.codeUnitAt(m) == 0x5D) depth--;
+        m++;
+      }
+      if (depth == 0) {
+        tokens.add(Token(TokenKind.structuredRef, src.substring(i, m), i));
+        i = m;
+        continue;
+      }
     }
     // Separador de argumentos.
     if (c == sepCode) {

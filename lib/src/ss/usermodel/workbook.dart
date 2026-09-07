@@ -4,6 +4,7 @@ library;
 import 'dart:typed_data';
 
 import 'cell_style.dart';
+import 'creation_helper.dart';
 import 'font.dart';
 import 'sheet.dart';
 
@@ -16,6 +17,9 @@ abstract class Workbook {
   Sheet? getSheet(String name);
   Iterable<Sheet> get sheets;
 
+  /// Retorna o auxiliar de criacao para hyperlinks, formulas, etc.
+  CreationHelper getCreationHelper();
+
   /// Cria um estilo novo no pool e retorna-o.
   CellStyle createCellStyle();
 
@@ -25,6 +29,7 @@ abstract class Workbook {
   /// Registra (ou reaproveita) uma format string e retorna seu numFmtId.
   int createDataFormat(String format);
 
-  /// Serializa o workbook para bytes (.xlsx).
-  Uint8List saveToBytes();
+  /// Serializa o workbook para bytes (.xlsx ou .xls).
+  /// Se [password] for fornecida, grava o arquivo criptografado por senha em contêiner OLE2.
+  Uint8List saveToBytes({String? password});
 }

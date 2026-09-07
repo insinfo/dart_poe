@@ -71,6 +71,28 @@ class FuncCall extends Expr {
   const FuncCall(this.name, this.args);
 }
 
+/// Referência estruturada de tabela do Excel.
+/// Ex.: `Tabela1[Coluna]`, `[@Coluna]`, `Tabela1[[#Headers],[Coluna]]`.
+class StructuredRefExpr extends Expr {
+  final String? tableName;
+  final String column;
+  final bool isThisRow;
+  final String? specialSection;
+
+  const StructuredRefExpr({
+    this.tableName,
+    required this.column,
+    this.isThisRow = false,
+    this.specialSection,
+  });
+}
+
+/// Identificador de nome (ex.: variável em LET ou nome definido).
+class NameExpr extends Expr {
+  final String name;
+  const NameExpr(this.name);
+}
+
 /// Formata numero no estilo "General" simplificado (inteiros sem `.0`).
 String formatNumber(double v) {
   if (v.isNaN || v.isInfinite) return '#NUM!';
@@ -129,6 +151,20 @@ String _write(Expr e) {
       return '${_wrap(left, p, strict: false)}$op${_wrap(right, p, strict: true)}';
     case FuncCall(:final name, :final args):
       return '$name(${args.map(_write).join(',')})';
+    case StructuredRefExpr(:final tableName, :final column, :final isThisRow, :final specialSection):
+      final prefix = tableName ?? '';
+      if (specialSection != null) {
+        if (column.isEmpty) {
+          return '$prefix[$specialSection]';
+        }
+        return '$prefix[[$specialSection],[$column]]';
+      }
+      if (isThisRow) {
+        return '$prefix[@$column]';
+      }
+      return '$prefix[$column]';
+    case NameExpr(:final name):
+      return name;
   }
 }
 

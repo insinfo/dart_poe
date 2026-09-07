@@ -6,6 +6,7 @@ import '../../ooxml/opc/package_part.dart';
 import '../../ss/usermodel/client_anchor.dart';
 import '../../ss/usermodel/drawing.dart';
 import '../../ss/util/cell_address.dart';
+import 'xssf_chart.dart';
 import 'xssf_client_anchor.dart';
 import 'xssf_comment.dart';
 import 'xssf_picture.dart';
@@ -17,10 +18,12 @@ class XSSFDrawing implements Drawing {
   final XSSFSheet sheet;
   final PackagePart drawingPart;
   final List<XSSFPicture> _pictures = [];
+  final List<XSSFChart> _charts = [];
 
   XSSFDrawing(this.sheet, this.drawingPart);
 
   List<XSSFPicture> get pictures => List.unmodifiable(_pictures);
+  List<XSSFChart> get charts => List.unmodifiable(_charts);
 
   @override
   XSSFPicture createPicture(ClientAnchor anchor, int pictureIndex) {
@@ -55,6 +58,43 @@ class XSSFDrawing implements Drawing {
     final commentsTable = sheet.getCommentsTable(true);
     final address = CellAddress(anchor.row1, anchor.col1);
     return commentsTable.newComment(address, anchor: anchor);
+  }
+
+  XSSFChart createChart(ClientAnchor anchor) {
+    if (anchor is! XSSFClientAnchor) {
+      throw ArgumentError('Anchor deve ser um XSSFClientAnchor');
+    }
+    final pkg = sheet.workbook.package;
+    var maxChartId = 0;
+    for (final part in pkg.parts) {
+      final name = part.partName;
+      if (name.startsWith('/xl/charts/chart') && name.endsWith('.xml')) {
+        final idStr =
+            name.substring('/xl/charts/chart'.length, name.length - 4);
+        final id = int.tryParse(idStr);
+        if (id != null && id > maxChartId) maxChartId = id;
+      }
+    }
+    final nextId = maxChartId + 1;
+    final chartPartName = '/xl/charts/chart$nextId.xml';
+
+    final chartPart = pkg.createPart(chartPartName, XSSFRelation.ctChart);
+    pkg.contentTypes.addOverride(chartPartName, XSSFRelation.ctChart);
+
+    final rel = drawingPart.addRelationship(
+      XSSFRelation.relChart,
+      chartPartName,
+    );
+
+    final chart = XSSFChart(
+      drawing: this,
+      part: chartPart,
+      relId: rel.id,
+      chartId: nextId,
+      anchor: anchor,
+    );
+    _charts.add(chart);
+    return chart;
   }
 
   String toXmlString() {
@@ -97,6 +137,51 @@ class XSSFDrawing implements Drawing {
       ]);
 
       twoCell.add(picEl);
+      twoCell.add(XmlElement('xdr:clientData'));
+      root.add(twoCell);
+    }
+
+    for (var i = 0; i < _charts.length; i++) {
+      final chart = _charts[i];
+      chart.part.setString(chart.toXmlString());
+
+      final anchor = chart.anchor as XSSFClientAnchor;
+      final twoCell = XmlElement('xdr:twoCellAnchor', [
+        XmlAttribute('editAs', 'twoCell'),
+      ]);
+
+      twoCell.add(anchor.toFromXml());
+      twoCell.add(anchor.toToXml());
+
+      final frameId = _pictures.length + i + 1;
+      final frameEl = XmlElement('xdr:graphicFrame', [
+        XmlAttribute('macro', ''),
+      ], [
+        XmlElement('xdr:nvGraphicFramePr', null, [
+          XmlElement('xdr:cNvPr', [
+            XmlAttribute('id', '$frameId'),
+            XmlAttribute('name', 'Chart ${chart.chartId}'),
+          ]),
+          XmlElement('xdr:cNvGraphicFramePr'),
+        ]),
+        XmlElement('xdr:xfrm', null, [
+          XmlElement('a:off', [XmlAttribute('x', '0'), XmlAttribute('y', '0')]),
+          XmlElement('a:ext', [XmlAttribute('cx', '0'), XmlAttribute('cy', '0')]),
+        ]),
+        XmlElement('a:graphic', null, [
+          XmlElement('a:graphicData', [
+            XmlAttribute('uri', 'http://schemas.openxmlformats.org/drawingml/2006/chart'),
+          ], [
+            XmlElement('c:chart', [
+              XmlAttribute('xmlns:c', 'http://schemas.openxmlformats.org/drawingml/2006/chart'),
+              XmlAttribute('xmlns:r', XSSFRelation.nsRelationships),
+              XmlAttribute('r:id', chart.relId),
+            ]),
+          ]),
+        ]),
+      ]);
+
+      twoCell.add(frameEl);
       twoCell.add(XmlElement('xdr:clientData'));
       root.add(twoCell);
     }

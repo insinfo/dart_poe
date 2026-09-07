@@ -15,6 +15,13 @@ class CellRangeAddress {
   CellRangeAddress(this.firstRow, this.lastRow, this.firstCol, this.lastCol);
 
   int get numberOfCells => (lastRow - firstRow + 1) * (lastCol - firstCol + 1);
+  int get numberOfRows => lastRow - firstRow + 1;
+  int get numberOfColumns => lastCol - firstCol + 1;
+
+  int get firstColumn => firstCol;
+  set firstColumn(int val) => firstCol = val;
+  int get lastColumn => lastCol;
+  set lastColumn(int val) => lastCol = val;
 
   bool isInRange(int row, int col) =>
       firstRow <= row && row <= lastRow && firstCol <= col && col <= lastCol;
@@ -63,9 +70,56 @@ class CellRangeAddress {
 
 /// Lista de faixas (usada por validacao de dados, formatacao condicional).
 class CellRangeAddressList {
-  final List<CellRangeAddress> ranges = [];
+  final List<CellRangeAddress> ranges;
+
+  CellRangeAddressList([List<CellRangeAddress>? initial])
+      : ranges = initial ?? <CellRangeAddress>[];
+
+  factory CellRangeAddressList.fromCellRangeAddress(CellRangeAddress cra) =>
+      CellRangeAddressList([cra]);
+
+  factory CellRangeAddressList.fromSqref(String sqref) {
+    final list = CellRangeAddressList();
+    for (final part in sqref.trim().split(RegExp(r'\s+'))) {
+      if (part.isNotEmpty) {
+        list.addCellRangeAddress(CellRangeAddress.valueOf(part));
+      }
+    }
+    return list;
+  }
 
   void addCellRangeAddress(CellRangeAddress range) => ranges.add(range);
 
+  CellRangeAddress getCellRangeAddress(int index) => ranges[index];
+
   int get size => ranges.length;
+  int get countRanges => ranges.length;
+
+  String get sqref => ranges.map((r) => r.formatAsString()).join(' ');
+
+  int get serializedSize => 2 + 8 * ranges.length;
+
+  void serialize(dynamic out) {
+    out.writeShort(ranges.length);
+    for (final r in ranges) {
+      out.writeShort(r.firstRow);
+      out.writeShort(r.lastRow);
+      out.writeShort(r.firstCol);
+      out.writeShort(r.lastCol);
+    }
+  }
+
+  factory CellRangeAddressList.read(dynamic in_) {
+    final count = in_.readUShort() as int;
+    final list = CellRangeAddressList();
+    for (var i = 0; i < count; i++) {
+      final firstRow = in_.readUShort() as int;
+      final lastRow = in_.readUShort() as int;
+      final firstCol = in_.readUShort() as int;
+      final lastCol = in_.readUShort() as int;
+      list.addCellRangeAddress(CellRangeAddress(firstRow, lastRow, firstCol, lastCol));
+    }
+    return list;
+  }
 }
+

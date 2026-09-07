@@ -5,6 +5,46 @@ Ver `docs/08-roadmap.md` para o plano por fase.
 
 ## [Não lançado]
 
+### Adicionado (Criptografia e Decriptação de Workbooks Protegidos — Fase 8.11)
+- **Módulo de criptografia 100% puro Dart (`lib/src/common/crypto/`)**:
+  - Implementação autossuficiente com zero dependências externas no `pubspec.yaml` e zero `dart:io`.
+  - Algoritmos de digest: `md5` (RFC 1321), `sha1` (FIPS 180-4), `sha256` (FIPS 180-4), `sha512` (FIPS 180-4 implementado em pares de palavras de 32-bit `(wh, wl)` imunes a overflow de 64-bit para suporte unificado em Dart VM e Web).
+  - Autenticação e ciphers: `hmac` (HMAC-SHA1, HMAC-SHA256, HMAC-SHA512), `rc4` (stream cipher) e `aes` (AES-128 e AES-256 com modos ECB e CBC).
+- **Decriptação POIFS OLE2 / OOXML (`lib/src/poifs/crypt/`)**:
+  - `EncryptionInfo`: parser de metadados de criptografia para os modos Standard (ECMA-376 binário v2..v4 minor 2) e Agile (v4 minor 4 com descritor XML).
+  - `StandardDecryptor`: decriptação padrão ECMA-376 (AES-128 ECB + SHA-1 com 50.000 iterações e `fillAndXor` 0x36/0x5c).
+  - `AgileDecryptor`: decriptação ágil OOXML com descritor XML (SHA-512/SHA-256, 100.000 iterações, IV dinâmico por segmento de 4096 bytes e AES CBC).
+  - `Decryptor`: classe base e fábrica `Decryptor.getInstance(info)` com senha padrão `'VelvetSweatshop'`.
+  - **Integração transparente no `WorkbookFactory.create(bytes, {String? password})`**: detecção automática de stream `EncryptionInfo` em contêineres OLE2, validação de senha e decriptação para carregar o `XSSFWorkbook` resultante diretamente.
+
+### Adicionado (Hyperlinks e AutoFilter — XSSF e HSSF)
+- **Interfaces e Usermodel**:
+  - `Hyperlink` e `CreationHelper` (`CreationHelper.createHyperlink()`).
+  - Métodos `sheet.autoFilter`, `sheet.setAutoFilter(range)`, `cell.hyperlink = ...` e `cell.hyperlink`.
+- **Implementação XSSF**:
+  - `XSSFHyperlink` com tipos URL, FILE, EMAIL e DOCUMENT.
+  - Serialização e desserialização de `<hyperlinks>` e `<autoFilter>` no `worksheet.xml`.
+  - Criação automática de relacionamentos OPC externos (`XSSFRelation.relHyperlink`) com geração de ID dinâmico `rId`.
+- **Implementação HSSF**:
+  - `ClassID` para identificação de monikers OLE2 (`std`, `url`, `file`).
+  - `AutoFilterInfoRecord` (0x009D): número de colunas com autofiltro persistido e lido do stream BIFF8.
+  - `HyperlinkRecord` (0x01B8): suporte completo aos flags `HLINK_URL`, `HLINK_FILE`, `HLINK_UNC`, moniker de arquivo relativo/absoluto e limpeza de terminador nulo `\0`.
+  - Integração no leitor e no gerador de bytes do `HSSFWorkbook`.
+
+### Adicionado (HSSF — layout de planilha, registros de célula e HSSFFormulaEvaluator)
+- **Registros BIFF8 de layout e visualização de planilha**:
+  - `MergeCellsRecord` (0x00E5): serialização e parsing de regiões retangulares de células mescladas, totalmente integrado a `sheet.addMergedRegion()` e `sheet.mergedRegions`.
+  - `ColumnInfoRecord` (0x007D) e `DefaultColWidthRecord` (0x0055): larguras de coluna e padrão de planilha persistidos e restaurados via `sheet.setColumnWidth()` e `sheet.getColumnWidth()`.
+  - `WindowTwoRecord` (0x023E) e `PaneRecord` (0x0041): controle de opções visuais da janela da planilha (exibição de linhas de grade, cabeçalhos e congelamento de painéis/freeze panes).
+- **Registros adicionais de célula BIFF8**:
+  - `BoolErrRecord` (0x0205): leitura e escrita de células com valores booleanos (`true`/`false`) e códigos de erro.
+  - `StringRecord` (0x0207): armazenamento e recuperação do resultado textual em cache de fórmulas BIFF8.
+- **`RecordInputStream` com suporte a `ContinueRecord` (0x003C)**:
+  - Leitura transparente e contínua de registros grandes encadeados via blocos ContinueRecord.
+- **`HSSFFormulaEvaluator`**:
+  - Avaliador de fórmulas compatível com o POI (`evaluate`, `evaluateInCell`, `evaluateAll`) operando diretamente sobre o modelo `HSSFWorkbook`.
+  - Exportado no barrel `lib/poe.dart` junto com os novos registros de planilha.
+
 ### Adicionado (HSSF — estilos, fórmulas BIFF e mais funções XSSF)
 - **Estilos HSSF (`.xls`) ligados de ponta a ponta**: `HSSFFontRecord` (0x0031), `ExtendedFormatRecord`
   (0x00E0), `FormatRecord` (0x041E), `PaletteRecord` (0x0092) e `StyleRecord` (0x0293) registrados no

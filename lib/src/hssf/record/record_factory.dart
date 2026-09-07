@@ -4,11 +4,20 @@ library;
 import 'bof_record.dart';
 import 'boundsheet_record.dart';
 import 'cell_records.dart';
+import 'cf_header_record.dart';
+import 'cf_rule_record.dart';
 import 'dimensions_record.dart';
+import 'dv_record.dart';
+import 'dval_record.dart';
 import 'eof_record.dart';
+import 'header_footer_records.dart';
+import 'hyperlink_record.dart';
+import 'page_layout_records.dart';
+import 'protection_records.dart';
 import 'record.dart';
 import 'record_input_stream.dart';
 import 'row_record.dart';
+import 'sheet_records.dart';
 import 'sst_record.dart';
 import 'style_records.dart';
 import 'unknown_record.dart';
@@ -44,6 +53,54 @@ class RecordFactory {
         return MulBlankRecord.parse(ris);
       case LabelRecord.recordSid:
         return LabelRecord.parse(ris);
+      case BoolErrRecord.recordSid:
+        return BoolErrRecord.parse(ris);
+      case StringRecord.recordSid:
+        return StringRecord.parse(ris);
+      case MergeCellsRecord.recordSid:
+        return MergeCellsRecord.parse(ris);
+      case ColumnInfoRecord.recordSid:
+        return ColumnInfoRecord.parse(ris);
+      case DefaultColWidthRecord.recordSid:
+        return DefaultColWidthRecord.parse(ris);
+      case WindowTwoRecord.recordSid:
+        return WindowTwoRecord.parse(ris);
+      case PaneRecord.recordSid:
+        return PaneRecord.parse(ris);
+      case AutoFilterInfoRecord.recordSid:
+        return AutoFilterInfoRecord.parse(ris);
+      case HyperlinkRecord.recordSid:
+        return HyperlinkRecord.parse(ris);
+      case HeaderRecord.recordSid:
+        return HeaderRecord.parse(ris);
+      case FooterRecord.recordSid:
+        return FooterRecord.parse(ris);
+      case PrintSetupRecord.recordSid:
+        return PrintSetupRecord.parse(ris);
+      case LeftMarginRecord.recordSid:
+        return LeftMarginRecord.parse(ris);
+      case RightMarginRecord.recordSid:
+        return RightMarginRecord.parse(ris);
+      case TopMarginRecord.recordSid:
+        return TopMarginRecord.parse(ris);
+      case BottomMarginRecord.recordSid:
+        return BottomMarginRecord.parse(ris);
+      case HorizontalPageBreakRecord.recordSid:
+        return HorizontalPageBreakRecord.parse(ris);
+      case VerticalPageBreakRecord.recordSid:
+        return VerticalPageBreakRecord.parse(ris);
+      case ProtectRecord.recordSid:
+        return ProtectRecord.parse(ris);
+      case PasswordRecord.recordSid:
+        return PasswordRecord.parse(ris);
+      case CFHeaderRecord.recordSid:
+        return CFHeaderRecord.parse(ris);
+      case CFRuleRecord.recordSid:
+        return CFRuleRecord.parse(ris);
+      case DVALRecord.recordSid:
+        return DVALRecord.parse(ris);
+      case DVRecord.recordSid:
+        return DVRecord.parse(ris);
       case RowRecord.recordSid:
         return RowRecord.parse(ris);
       case DimensionsRecord.recordSid:

@@ -7,18 +7,44 @@ library;
 import 'dart:typed_data';
 
 import '../../hssf/usermodel/hssf_workbook.dart';
+import '../../poifs/crypt/decryptor.dart';
+import '../../poifs/crypt/encryption_info.dart';
+import '../../poifs/filesystem/poifs_file_system.dart';
+import '../../xssf/eventusermodel/xssfb_reader.dart';
 import '../../xssf/usermodel/xssf_workbook.dart';
+import '../../ooxml/opc/opc_package.dart';
 import 'workbook.dart';
 
 class WorkbookFactory {
   WorkbookFactory._();
 
-  static Workbook create(Uint8List bytes) {
+  static Workbook create(Uint8List bytes, {String? password}) {
     if (_isOle2(bytes)) {
-      return HSSFWorkbook.fromBytes(bytes);
+      final fs = POIFSFileSystem.open(bytes);
+      if (fs.hasEntry('EncryptionInfo')) {
+        final info = EncryptionInfo.fromFileSystem(fs);
+        final decryptor = Decryptor.getInstance(info);
+        final pwd = password ?? Decryptor.DEFAULT_PASSWORD;
+        if (!decryptor.verifyPassword(pwd)) {
+          throw FormatException(
+            password == null
+                ? 'Workbook protegido com senha. Forneca o parametro password.'
+                : 'Senha incorreta para o workbook.',
+          );
+        }
+        final decryptedBytes = decryptor.getData(fs);
+        return create(decryptedBytes, password: password);
+      }
+      return HSSFWorkbook.fromFileSystem(fs);
     }
     if (_isZip(bytes)) {
-      return XSSFWorkbook.fromBytes(bytes);
+      final pkg = OPCPackage.open(bytes);
+      if (pkg.getPart('/xl/workbook.bin') != null ||
+          pkg.parts.any((p) => p.partName.endsWith('workbook.bin'))) {
+        final reader = XSSFBReader(pkg);
+        return reader.toWorkbook();
+      }
+      return XSSFWorkbook.fromPackage(pkg);
     }
     throw const FormatException('Formato de arquivo desconhecido.');
   }

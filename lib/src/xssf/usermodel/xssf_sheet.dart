@@ -5,19 +5,35 @@
 library;
 
 import '../../common/xml/dom.dart';
+import '../../ooxml/opc/package_relationship.dart';
 import '../../ss/usermodel/cell_type.dart';
 import '../../ss/usermodel/cell_value.dart';
 import '../../ss/usermodel/comment.dart';
+import '../../ss/usermodel/data_validation.dart';
+import '../../ss/usermodel/data_validation_helper.dart';
+import '../../ss/usermodel/header_footer.dart';
+import '../../ss/usermodel/hyperlink.dart';
+import '../../ss/usermodel/page_margin.dart';
+import '../../ss/usermodel/print_setup.dart';
 import '../../ss/usermodel/sheet.dart';
+import '../../ss/usermodel/sheet_conditional_formatting.dart';
+import '../../ss/usermodel/sheet_protection.dart';
 import '../../ss/util/cell_address.dart';
 import '../../ss/util/cell_range_address.dart';
 import '../../ss/util/cell_reference.dart';
 import '../model/comments_table.dart';
 import 'xssf_cell.dart';
 import 'xssf_comment.dart';
+import 'xssf_conditional_formatting.dart';
+import 'xssf_data_validation.dart';
+import 'xssf_data_validation_helper.dart';
 import 'xssf_drawing.dart';
+import 'xssf_hyperlink.dart';
+import 'xssf_pivot_table.dart';
 import 'xssf_relation.dart';
 import 'xssf_row.dart';
+import 'xssf_sheet_conditional_formatting.dart';
+import 'xssf_table.dart';
 import 'xssf_workbook.dart';
 
 class XSSFSheet implements Sheet {
@@ -31,6 +47,19 @@ class XSSFSheet implements Sheet {
   final Map<int, XSSFRow> _rows = {};
   final List<CellRangeAddress> _merges = [];
   final Map<int, double> _colWidths = {};
+  CellRangeAddress? _autoFilter;
+  final Map<String, XSSFHyperlink> _hyperlinks = {};
+  final List<XSSFDataValidation> _dataValidations = [];
+  final List<XSSFConditionalFormatting> _conditionalFormattings = [];
+  final List<XSSFTable> _tables = [];
+  final List<XSSFPivotTable> _pivotTables = [];
+  SheetProtection _sheetProtection = SheetProtection();
+  Header _header = Header();
+  Footer _footer = Footer();
+  final PrintSetup _printSetup = PrintSetup();
+  final PageMargin _pageMargins = PageMargin();
+  final Set<int> _rowBreaks = {};
+  final Set<int> _colBreaks = {};
 
   final List<XmlAttribute> _rootAttributes = [];
   final List<XmlNode> _unhandledNodes = [];
@@ -47,7 +76,9 @@ class XSSFSheet implements Sheet {
     'cols': 50,
     'sheetData': 60,
     'sheetCalcPr': 70,
+    'sheetProtection': 75,
     'protectedRanges': 80,
+    'autoFilter': 85,
     'phoneticPr': 90,
     'mergeCells': 100,
     'conditionalFormatting': 110,
@@ -167,6 +198,163 @@ class XSSFSheet implements Sheet {
   @override
   double? getColumnWidth(int columnIndex) => _colWidths[columnIndex];
 
+  @override
+  CellRangeAddress? get autoFilter => _autoFilter;
+
+  @override
+  void setAutoFilter(CellRangeAddress range) => _autoFilter = range;
+
+  @override
+  DataValidationHelper getDataValidationHelper() => const XSSFDataValidationHelper();
+
+  @override
+  List<XSSFDataValidation> getDataValidations() => List.unmodifiable(_dataValidations);
+
+  @override
+  void addValidationData(DataValidation dataValidation) {
+    if (dataValidation is XSSFDataValidation) {
+      _dataValidations.add(dataValidation);
+    }
+  }
+
+  @override
+  SheetConditionalFormatting getSheetConditionalFormatting() =>
+      XSSFSheetConditionalFormatting(this);
+
+  List<XSSFConditionalFormatting> get conditionalFormattings =>
+      _conditionalFormattings;
+
+  @override
+  SheetProtection get sheetProtection => _sheetProtection;
+
+  @override
+  bool get isProtected => _sheetProtection.isProtected;
+
+  @override
+  void protectSheet(String? password, {String? algorithm}) {
+    _sheetProtection.setPassword(password, algorithm: algorithm);
+  }
+
+  @override
+  bool validateSheetPassword(String password) =>
+      _sheetProtection.validatePassword(password);
+
+  @override
+  Header get header => _header;
+
+  @override
+  Footer get footer => _footer;
+
+  @override
+  PrintSetup get printSetup => _printSetup;
+
+  @override
+  PageMargin get pageMargins => _pageMargins;
+
+  @override
+  List<int> get rowBreaks => (_rowBreaks.toList()..sort());
+
+  @override
+  List<int> get colBreaks => (_colBreaks.toList()..sort());
+
+  @override
+  void setRowBreak(int row) => _rowBreaks.add(row);
+
+  @override
+  void removeRowBreak(int row) => _rowBreaks.remove(row);
+
+  @override
+  void setColumnBreak(int column) => _colBreaks.add(column);
+
+  @override
+  void removeColumnBreak(int column) => _colBreaks.remove(column);
+
+  List<XSSFTable> get tables => List.unmodifiable(_tables);
+
+  XSSFTable createTable([CellRangeAddress? range]) {
+    var maxId = 0;
+    for (final s in workbook.sheets) {
+      for (final t in s.tables) {
+        if (t.id > maxId) maxId = t.id;
+      }
+    }
+    final nextId = maxId + 1;
+    final tbl = XSSFTable(
+      this,
+      id: nextId,
+      name: 'Table$nextId',
+      displayName: 'Table$nextId',
+      range: range,
+      partName: '/xl/tables/table$nextId.xml',
+    );
+    _tables.add(tbl);
+    return tbl;
+  }
+
+  List<XSSFPivotTable> get pivotTables => List.unmodifiable(_pivotTables);
+
+  XSSFPivotTable createPivotTable(
+    CellRangeAddress sourceRange,
+    CellReference targetCell, [
+    XSSFSheet? sourceSheet,
+  ]) {
+    final srcSheet = sourceSheet ?? this;
+    var maxId = 0;
+    for (final s in workbook.sheets) {
+      for (final pt in s.pivotTables) {
+        if (pt.id > maxId) maxId = pt.id;
+      }
+    }
+    final nextId = maxId + 1;
+    final ptPartName = '/xl/pivotTables/pivotTable$nextId.xml';
+    final cdPartName = '/xl/pivotCache/pivotCacheDefinition$nextId.xml';
+
+    final ptPart = workbook.package.getPart(ptPartName) ??
+        workbook.package.createPart(ptPartName, XSSFRelation.ctPivotTable);
+    final cdPart = workbook.package.getPart(cdPartName) ??
+        workbook.package.createPart(cdPartName, XSSFRelation.ctPivotCacheDefinition);
+
+    final pt = XSSFPivotTable(
+      parentSheet: this,
+      dataSheet: srcSheet,
+      sourceRange: sourceRange,
+      targetCell: targetCell,
+      pivotTablePart: ptPart,
+      cacheDefinitionPart: cdPart,
+      id: nextId,
+      cacheRelId: 'rId1',
+    );
+    _pivotTables.add(pt);
+    return pt;
+  }
+
+  XSSFHyperlink? getHyperlink(int row, int col) => _hyperlinks['$row:$col'];
+
+  void setHyperlink(XSSFHyperlink link) {
+    for (var r = link.firstRow; r <= link.lastRow; r++) {
+      for (var c = link.firstColumn; c <= link.lastColumn; c++) {
+        _hyperlinks['$r:$c'] = link;
+      }
+    }
+  }
+
+  void removeHyperlink(int row, int col) {
+    final link = _hyperlinks.remove('$row:$col');
+    if (link != null) {
+      for (var r = link.firstRow; r <= link.lastRow; r++) {
+        for (var c = link.firstColumn; c <= link.lastColumn; c++) {
+          _hyperlinks.remove('$r:$c');
+        }
+      }
+    }
+  }
+
+  List<XSSFHyperlink> get hyperlinks {
+    final set = <XSSFHyperlink>{};
+    set.addAll(_hyperlinks.values);
+    return set.toList();
+  }
+
   // ---- parse ----
 
   void loadFrom(String xml) {
@@ -227,9 +415,113 @@ class XSSFSheet implements Sheet {
               final ref = m.getAttribute('ref');
               if (ref != null) _merges.add(CellRangeAddress.valueOf(ref));
             }
+          case 'autoFilter':
+            final ref = child.getAttribute('ref');
+            if (ref != null) _autoFilter = CellRangeAddress.valueOf(ref);
+          case 'hyperlinks':
+            for (final h in child.childrenNamed('hyperlink')) {
+              final ref = h.getAttribute('ref');
+              if (ref == null) continue;
+              final rId = h.getAttribute('r:id') ?? h.getAttribute('id');
+              final location = h.getAttribute('location');
+              final display = h.getAttribute('display');
+              final tooltip = h.getAttribute('tooltip');
+
+              var type = HyperlinkType.url;
+              var address = '';
+
+              if (rId != null && sheetPart != null) {
+                final rel = sheetPart.getRelationships().byId(rId);
+                if (rel != null) {
+                  address = rel.target;
+                  if (address.startsWith('mailto:')) {
+                    type = HyperlinkType.email;
+                  } else if (address.startsWith('http://') ||
+                      address.startsWith('https://')) {
+                    type = HyperlinkType.url;
+                  } else {
+                    type = HyperlinkType.file;
+                  }
+                }
+              } else if (location != null) {
+                type = HyperlinkType.document;
+                address = location;
+              }
+
+              final link = XSSFHyperlink(type,
+                  address: address, label: display, location: location)
+                ..cellRef = ref
+                ..tooltip = tooltip
+                ..relationshipId = rId;
+
+              setHyperlink(link);
+            }
+          case 'conditionalFormatting':
+            _conditionalFormattings.add(XSSFConditionalFormatting.fromXml(child));
+          case 'dataValidations':
+            for (final dvEl in child.childrenNamed('dataValidation')) {
+              _dataValidations.add(XSSFDataValidation.fromXml(dvEl));
+            }
           case 'dimension':
             // recalculated on save
             break;
+          case 'sheetProtection':
+            _sheetProtection = SheetProtection.fromXml(child);
+          case 'headerFooter':
+            final oddH = child.firstChild('oddHeader')?.text;
+            if (oddH != null) _header = Header.fromRawText(oddH);
+            final oddF = child.firstChild('oddFooter')?.text;
+            if (oddF != null) _footer = Footer.fromRawText(oddF);
+          case 'pageMargins':
+            final l = double.tryParse(child.getAttribute('left') ?? '');
+            if (l != null) _pageMargins.left = l;
+            final r = double.tryParse(child.getAttribute('right') ?? '');
+            if (r != null) _pageMargins.right = r;
+            final t = double.tryParse(child.getAttribute('top') ?? '');
+            if (t != null) _pageMargins.top = t;
+            final b = double.tryParse(child.getAttribute('bottom') ?? '');
+            if (b != null) _pageMargins.bottom = b;
+            final h = double.tryParse(child.getAttribute('header') ?? '');
+            if (h != null) _pageMargins.header = h;
+            final f = double.tryParse(child.getAttribute('footer') ?? '');
+            if (f != null) _pageMargins.footer = f;
+          case 'pageSetup':
+            final ps = int.tryParse(child.getAttribute('paperSize') ?? '');
+            if (ps != null) _printSetup.paperSize = ps;
+            final scale = int.tryParse(child.getAttribute('scale') ?? '');
+            if (scale != null) _printSetup.scale = scale;
+            final orient = child.getAttribute('orientation');
+            if (orient != null) {
+              _printSetup.landscape = orient.toLowerCase() == 'landscape';
+            }
+          case 'rowBreaks':
+            for (final brk in child.childrenNamed('brk')) {
+              final id = int.tryParse(brk.getAttribute('id') ?? '');
+              if (id != null) _rowBreaks.add(id);
+            }
+          case 'colBreaks':
+            for (final brk in child.childrenNamed('brk')) {
+              final id = int.tryParse(brk.getAttribute('id') ?? '');
+              if (id != null) _colBreaks.add(id);
+            }
+          case 'tableParts':
+            final sheetPart = workbook.package.getPart(partName);
+            if (sheetPart != null) {
+              for (final tp in child.childrenNamed('tablePart')) {
+                final rId = tp.getAttribute('r:id') ?? tp.getAttribute('id');
+                if (rId != null) {
+                  final rel = sheetPart.getRelationships().byId(rId);
+                  if (rel != null) {
+                    final target = sheetPart.relatedPart(rel);
+                    if (target != null) {
+                      final doc = XmlDocument.parse(target.getString());
+                      final tbl = XSSFTable.fromXml(doc.rootElement, this, target.partName);
+                      _tables.add(tbl);
+                    }
+                  }
+                }
+              }
+            }
           default:
             _unhandledNodes.add(child.copy());
         }
@@ -365,12 +657,161 @@ class XSSFSheet implements Sheet {
       children.add(mc);
     }
 
+    if (_autoFilter != null) {
+      children.add(XmlElement('autoFilter', [
+        XmlAttribute('ref', _autoFilter!.formatAsString()),
+      ]));
+    }
+
+    final uniqueLinks = hyperlinks;
+    if (uniqueLinks.isNotEmpty) {
+      final sheetPart = workbook.package.getPart(partName);
+      final hlElement = XmlElement('hyperlinks');
+      for (final link in uniqueLinks) {
+        final attrs = <XmlAttribute>[
+          XmlAttribute('ref', link.cellRef),
+        ];
+
+        if (link.type == HyperlinkType.document) {
+          attrs.add(XmlAttribute('location', link.location ?? link.address));
+        } else if (sheetPart != null) {
+          var rId = link.relationshipId;
+          if (rId == null) {
+            final rel = sheetPart.addRelationship(
+              XSSFRelation.relHyperlink,
+              link.address,
+              mode: TargetMode.external,
+            );
+            rId = rel.id;
+            link.relationshipId = rId;
+          }
+          attrs.add(XmlAttribute('r:id', rId));
+        }
+
+        if (link.label != null && link.label!.isNotEmpty) {
+          attrs.add(XmlAttribute('display', link.label!));
+        }
+        if (link.tooltip != null && link.tooltip!.isNotEmpty) {
+          attrs.add(XmlAttribute('tooltip', link.tooltip!));
+        }
+
+        hlElement.add(XmlElement('hyperlink', attrs));
+      }
+      children.add(hlElement);
+    }
+
+    for (final cf in _conditionalFormattings) {
+      children.add(cf.toXmlNode());
+    }
+
+    if (_dataValidations.isNotEmpty) {
+      final dvs = XmlElement('dataValidations', [
+        XmlAttribute('count', '${_dataValidations.length}'),
+      ]);
+      for (final dv in _dataValidations) {
+        dvs.add(dv.toXmlNode());
+      }
+      children.add(dvs);
+    }
+
     if (_drawingRelId != null) {
       final hasDrawing = children.whereType<XmlElement>().any((e) => e.qname == 'drawing');
       if (!hasDrawing) {
         children.add(XmlElement('drawing', [
           XmlAttribute('r:id', _drawingRelId!),
         ]));
+      }
+    }
+
+    if (_sheetProtection.isProtected) {
+      children.add(_sheetProtection.toXmlNode());
+    }
+
+    final pmAttrs = [
+      XmlAttribute('left', _num(_pageMargins.left)),
+      XmlAttribute('right', _num(_pageMargins.right)),
+      XmlAttribute('top', _num(_pageMargins.top)),
+      XmlAttribute('bottom', _num(_pageMargins.bottom)),
+      XmlAttribute('header', _num(_pageMargins.header)),
+      XmlAttribute('footer', _num(_pageMargins.footer)),
+    ];
+    children.add(XmlElement('pageMargins', pmAttrs));
+
+    final psAttrs = [
+      XmlAttribute('paperSize', '${_printSetup.paperSize}'),
+      XmlAttribute('orientation', _printSetup.landscape ? 'landscape' : 'portrait'),
+      XmlAttribute('scale', '${_printSetup.scale}'),
+    ];
+    children.add(XmlElement('pageSetup', psAttrs));
+
+    final rawHeader = _header.toRawText();
+    final rawFooter = _footer.toRawText();
+    if (rawHeader.isNotEmpty || rawFooter.isNotEmpty) {
+      final hfChildren = <XmlNode>[];
+      if (rawHeader.isNotEmpty) {
+        hfChildren.add(XmlElement('oddHeader', null, [XmlText(rawHeader)]));
+      }
+      if (rawFooter.isNotEmpty) {
+        hfChildren.add(XmlElement('oddFooter', null, [XmlText(rawFooter)]));
+      }
+      children.add(XmlElement('headerFooter', null, hfChildren));
+    }
+
+    if (_rowBreaks.isNotEmpty) {
+      final rbAttrs = [
+        XmlAttribute('count', '${_rowBreaks.length}'),
+        XmlAttribute('manualBreakCount', '${_rowBreaks.length}'),
+      ];
+      final rbChildren = <XmlNode>[];
+      for (final id in rowBreaks) {
+        rbChildren.add(XmlElement('brk', [
+          XmlAttribute('id', '$id'),
+          XmlAttribute('max', '16383'),
+          XmlAttribute('man', '1'),
+        ]));
+      }
+      children.add(XmlElement('rowBreaks', rbAttrs, rbChildren));
+    }
+
+    if (_colBreaks.isNotEmpty) {
+      final cbAttrs = [
+        XmlAttribute('count', '${_colBreaks.length}'),
+        XmlAttribute('manualBreakCount', '${_colBreaks.length}'),
+      ];
+      final cbChildren = <XmlNode>[];
+      for (final id in colBreaks) {
+        cbChildren.add(XmlElement('brk', [
+          XmlAttribute('id', '$id'),
+          XmlAttribute('max', '1048575'),
+          XmlAttribute('man', '1'),
+        ]));
+      }
+      children.add(XmlElement('colBreaks', cbAttrs, cbChildren));
+    }
+
+    if (_tables.isNotEmpty) {
+      final sheetPart = workbook.package.getPart(partName);
+      final tpChildren = <XmlNode>[];
+      for (final tbl in _tables) {
+        final tPartName = tbl.partName ?? '/xl/tables/table${tbl.id}.xml';
+        tbl.partName = tPartName;
+        final tblPart = workbook.package.getPart(tPartName) ??
+            workbook.package.createPart(tPartName, XSSFRelation.ctTable);
+        tblPart.contentType = XSSFRelation.ctTable;
+        tblPart.setString(tbl.toXml());
+
+        if (sheetPart != null) {
+          var rel = sheetPart.getRelationships().all.where((r) => r.target == tPartName).firstOrNull;
+          rel ??= sheetPart.addRelationship(XSSFRelation.relTable, tPartName);
+          tpChildren.add(XmlElement('tablePart', [XmlAttribute('r:id', rel.id)]));
+        }
+      }
+      if (tpChildren.isNotEmpty) {
+        children.add(XmlElement(
+          'tableParts',
+          [XmlAttribute('count', '${tpChildren.length}')],
+          tpChildren,
+        ));
       }
     }
 

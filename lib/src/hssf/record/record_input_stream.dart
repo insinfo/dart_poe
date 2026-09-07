@@ -41,8 +41,21 @@ class RecordInputStream implements LittleEndianInput {
   @override
   int get available => _currentDataSize - _currentDataOffset;
 
+  static const int continueRecordSid = 0x003C;
+
+  @override
+  int? peekUShort() => _in.peekUShort();
+
+  bool get _isContinueNext => _in.peekUShort() == continueRecordSid;
+
   void _checkAvailable(int needed) {
     if (needed > available) {
+      if (available == 0 && _isContinueNext) {
+        _in.readUShort(); // consome o sid 0x003C do ContinueRecord
+        _currentDataSize = _in.readUShort();
+        _currentDataOffset = 0;
+        if (needed <= available) return;
+      }
       throw IndexError.withLength(needed, available, message: 'Fim de registro BIFF atingido');
     }
   }
@@ -98,10 +111,24 @@ class RecordInputStream implements LittleEndianInput {
 
   @override
   void readFully(Uint8List buffer, [int off = 0, int? len]) {
-    final l = len ?? buffer.length;
-    _checkAvailable(l);
-    _currentDataOffset += l;
-    _in.readFully(buffer, off, l);
+    var l = len ?? buffer.length;
+    var currentOff = off;
+    while (l > 0) {
+      if (available == 0) {
+        if (_isContinueNext) {
+          _in.readUShort();
+          _currentDataSize = _in.readUShort();
+          _currentDataOffset = 0;
+        } else {
+          throw IndexError.withLength(l, available, message: 'Fim de registro BIFF atingido');
+        }
+      }
+      final toRead = l < available ? l : available;
+      _in.readFully(buffer, currentOff, toRead);
+      _currentDataOffset += toRead;
+      currentOff += toRead;
+      l -= toRead;
+    }
   }
 
   @override
@@ -109,11 +136,34 @@ class RecordInputStream implements LittleEndianInput {
     readFully(buffer, off, len);
   }
 
-  /// Lê o payload completo do registro atual como um array de bytes.
+  /// Lê o payload completo do registro atual como um array de bytes,
+  /// encadeando automaticamente blocos ContinueRecord subsequentes se houver.
   Uint8List readRemainder() {
-    final rem = available;
-    final buf = Uint8List(rem);
-    if (rem > 0) readFully(buf);
-    return buf;
+    final chunks = <Uint8List>[];
+    var totalLen = 0;
+    while (true) {
+      final rem = available;
+      if (rem > 0) {
+        final buf = Uint8List(rem);
+        readFully(buf);
+        chunks.add(buf);
+        totalLen += rem;
+      }
+      if (available == 0 && _isContinueNext) {
+        _in.readUShort();
+        _currentDataSize = _in.readUShort();
+        _currentDataOffset = 0;
+      } else {
+        break;
+      }
+    }
+    if (chunks.length == 1) return chunks[0];
+    final result = Uint8List(totalLen);
+    var offset = 0;
+    for (final c in chunks) {
+      result.setRange(offset, offset + c.length, c);
+      offset += c.length;
+    }
+    return result;
   }
 }

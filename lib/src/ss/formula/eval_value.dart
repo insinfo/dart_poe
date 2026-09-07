@@ -46,4 +46,13 @@ abstract class FormulaContext {
   /// Escalar de uma celula: NumVal/StrVal/BoolVal/ErrVal/BlankVal.
   /// [sheet] null = planilha corrente do avaliador.
   EvalValue resolveCell(String? sheet, int row, int col);
+
+  /// Resolve uma referência estruturada de tabela do Excel (ex: Tabela1[Coluna], [@Coluna]).
+  EvalValue resolveStructuredReference(
+    String? tableName,
+    String column, {
+    bool isThisRow = false,
+    String? specialSection,
+  }) =>
+      const ErrVal('#NAME?');
 }

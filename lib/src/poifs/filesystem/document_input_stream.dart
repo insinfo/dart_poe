@@ -49,4 +49,7 @@ class DocumentInputStream implements LittleEndianInput {
   void readPlain(Uint8List buffer, [int off = 0, int? len]) {
     _stream.readPlain(buffer, off, len);
   }
+
+  @override
+  int? peekUShort() => _stream.peekUShort();
 }

@@ -27,6 +27,14 @@ class XSSFRelation {
       'application/vnd.openxmlformats-officedocument.drawing+xml';
   static const String ctComments =
       'application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml';
+  static const String ctTable =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml';
+  static const String ctChart =
+      'application/vnd.openxmlformats-officedocument.drawingml.chart+xml';
+  static const String ctPivotTable =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml';
+  static const String ctPivotCacheDefinition =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml';
 
   // Relationship types
   static const String relOfficeDocument =
@@ -43,4 +51,14 @@ class XSSFRelation {
       'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
   static const String relComments =
       'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments';
+  static const String relHyperlink =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink';
+  static const String relTable =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/table';
+  static const String relChart =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart';
+  static const String relPivotTable =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable';
+  static const String relPivotCacheDefinition =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition';
 }

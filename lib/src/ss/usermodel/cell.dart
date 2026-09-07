@@ -5,6 +5,7 @@ import 'cell_style.dart';
 import 'cell_type.dart';
 import 'cell_value.dart';
 import 'comment.dart';
+import 'hyperlink.dart';
 
 abstract class Cell {
   int get rowIndex;
@@ -26,10 +27,14 @@ abstract class Cell {
   /// Formula canonica (sem '='), ou null se a celula nao e formula.
   String? get cellFormula;
   set cellFormula(String? formula);
+  void setCellFormula(String? formula);
 
   CellStyle? get cellStyle;
   set cellStyle(CellStyle? style);
 
   Comment? get cellComment;
   set cellComment(Comment? comment);
+
+  Hyperlink? get hyperlink;
+  set hyperlink(Hyperlink? link);
 }

@@ -4,10 +4,6 @@ library;
 import 'dart:typed_data';
 
 import '../../poifs/filesystem/poifs_file_system.dart';
-import '../../poifs/property/property.dart';
-import '../../poifs/property/property_table.dart';
-import '../../poifs/storage/bat_block.dart';
-import '../../poifs/storage/header_block.dart';
 import '../../ss/formula/ast.dart';
 import '../../ss/formula/parser.dart';
 import '../../ss/usermodel/cell_style.dart';
@@ -15,31 +11,64 @@ import '../../ss/usermodel/cell_type.dart';
 import '../../ss/usermodel/cell_value.dart';
 import '../../ss/usermodel/font.dart';
 import '../../ss/usermodel/workbook.dart';
+import '../../ss/util/cell_range_address.dart';
 import '../model/hssf_styles_table.dart';
 import '../record/bof_record.dart';
 import '../record/boundsheet_record.dart';
 import '../record/cell_records.dart';
+import '../record/cf_header_record.dart';
+import '../record/cf_rule_record.dart';
 import '../record/dimensions_record.dart';
+import '../record/dv_record.dart';
+import '../record/dval_record.dart';
 import '../record/eof_record.dart';
 import '../record/formula/ptg_codec.dart';
+import '../record/hyperlink_record.dart';
 import '../record/record.dart';
 import '../record/record_factory.dart';
 import '../record/record_input_stream.dart';
 import '../record/row_record.dart';
+import '../record/sheet_records.dart';
 import '../record/sst_record.dart';
 import '../record/style_records.dart';
+import 'hssf_cell.dart';
 import 'hssf_cell_style.dart';
+import 'hssf_conditional_formatting.dart';
+import 'hssf_conditional_formatting_rule.dart';
+import 'hssf_creation_helper.dart';
+import 'hssf_data_validation.dart';
 import 'hssf_font.dart';
+import 'hssf_hyperlink.dart';
 import 'hssf_sheet.dart';
+import '../../hpsf/document_summary_information.dart';
+import '../../hpsf/summary_information.dart';
+import '../../ss/usermodel/header_footer.dart';
+import '../record/header_footer_records.dart';
+import '../record/page_layout_records.dart';
+import '../record/protection_records.dart';
 
 class HSSFWorkbook implements Workbook {
   final List<HSSFSheet> _sheets = [];
   HSSFStylesTable stylesTable = HSSFStylesTable.createDefault();
 
+  SummaryInformation? summaryInformation;
+  DocumentSummaryInformation? documentSummaryInformation;
+
+  SummaryInformation createInformationProperties() {
+    return summaryInformation ??= SummaryInformation();
+  }
+
+  DocumentSummaryInformation createDocumentSummaryInformation() {
+    return documentSummaryInformation ??= DocumentSummaryInformation();
+  }
+
   HSSFWorkbook();
 
   factory HSSFWorkbook.fromBytes(Uint8List bytes) {
-    final poifs = POIFSFileSystem.open(bytes);
+    return HSSFWorkbook.fromFileSystem(POIFSFileSystem.open(bytes));
+  }
+
+  factory HSSFWorkbook.fromFileSystem(POIFSFileSystem poifs) {
     final wbName = poifs.hasEntry('Workbook') ? 'Workbook' : 'Book';
     final stream = poifs.createDocumentInputStream(wbName);
 
@@ -93,6 +122,23 @@ class HSSFWorkbook implements Workbook {
       }
     }
 
+    if (poifs.hasEntry(SummaryInformation.defaultStreamName)) {
+      try {
+        final s = poifs
+            .createDocumentInputStream(SummaryInformation.defaultStreamName);
+        wb.summaryInformation = SummaryInformation.fromBytes(s.data);
+      } catch (_) {}
+    }
+
+    if (poifs.hasEntry(DocumentSummaryInformation.defaultStreamName)) {
+      try {
+        final s = poifs.createDocumentInputStream(
+            DocumentSummaryInformation.defaultStreamName);
+        wb.documentSummaryInformation =
+            DocumentSummaryInformation.fromBytes(s.data);
+      } catch (_) {}
+    }
+
     return wb;
   }
 
@@ -102,6 +148,21 @@ class HSSFWorkbook implements Workbook {
     SSTRecord? sst,
     HSSFStylesTable stylesTable,
   ) {
+    FormulaRecord? lastFormulaRecord;
+    HSSFCell? lastFormulaCell;
+    CFHeaderRecord? activeCFHeader;
+    final activeCFRules = <HSSFConditionalFormattingRule>[];
+
+    void flushCF() {
+      if (activeCFHeader != null) {
+        sheet.conditionalFormattings.add(
+          HSSFConditionalFormatting.fromRecords(activeCFHeader!, List.of(activeCFRules)),
+        );
+        activeCFHeader = null;
+        activeCFRules.clear();
+      }
+    }
+
     while (ris.hasNextRecord()) {
       ris.nextRecord();
       if (ris.sid == EOFRecord.recordSid && recordsParsed) break;
@@ -143,22 +204,112 @@ class HSSFWorkbook implements Workbook {
           final cell = sheet.createRow(row).createCell(column);
           cell.setCellValue(value);
           cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
-        case FormulaRecord(:final row, :final column, :final value, :final xfIndex, :final tokenBytes):
+        case BoolErrRecord(:final row, :final column, :final value, :final isError, :final xfIndex):
+          final cell = sheet.createRow(row).createCell(column);
+          if (isError) {
+            cell.setCellValue(const ErrorValue('#VALUE!'));
+          } else {
+            cell.setCellValue(value != 0);
+          }
+          cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
+        case FormulaRecord(:final row, :final column, :final value, :final xfIndex, :final tokenBytes, :final isStringResult):
           final cell = sheet.createRow(row).createCell(column);
           if (tokenBytes != null) {
             final formulaText = exprToFormula(decodePtgBytesToFormula(tokenBytes));
-            cell.setCellValue(FormulaValue(formulaText, cached: NumberValue(value)));
+            cell.setCellValue(FormulaValue(formulaText, cached: isStringResult ? const TextValue('') : NumberValue(value)));
           } else {
-            // Formula fora do escopo desta fatia (ver ptg_codec.dart):
-            // preserva ao menos o valor cacheado, como antes desta integracao.
             cell.setCellValue(value);
           }
           cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
+          lastFormulaRecord = record;
+          lastFormulaCell = cell;
+        case StringRecord(:final text):
+          if (lastFormulaRecord != null && lastFormulaCell != null) {
+            final formulaText = lastFormulaCell.cellFormula ?? '';
+            lastFormulaCell.setCellValue(FormulaValue(formulaText, cached: TextValue(text)));
+          }
+        case MergeCellsRecord(:final regions):
+          for (final reg in regions) {
+            sheet.addMergedRegion(reg);
+          }
+        case ColumnInfoRecord(:final firstCol, :final lastCol, :final colWidth):
+          final widthInChars = colWidth / 256.0;
+          for (var c = firstCol; c <= lastCol; c++) {
+            sheet.setColumnWidth(c, widthInChars);
+          }
+        case DefaultColWidthRecord(:final width):
+          sheet.defaultColumnWidth = width.toDouble();
+        case WindowTwoRecord(:final displayGridlines, :final displayRowColHeadings):
+          sheet.displayGridlines = displayGridlines;
+          sheet.displayRowColHeadings = displayRowColHeadings;
+        case PaneRecord(:final x, :final y):
+          sheet.createFreezePane(x, y);
+        case AutoFilterInfoRecord(:final numEntries):
+          // se autofiltro presente, salva um range padrao cobrindo as colunas
+          sheet.setAutoFilter(CellRangeAddress(0, 0, 0, numEntries > 0 ? numEntries - 1 : 0));
+        case HyperlinkRecord():
+          sheet.setHyperlink(HSSFHyperlink.fromRecord(record));
+        case CFHeaderRecord():
+          flushCF();
+          activeCFHeader = record;
+        case CFRuleRecord():
+          activeCFRules.add(HSSFConditionalFormattingRule.fromRecord(record));
+        case DVRecord():
+          sheet.addValidationData(HSSFDataValidation.fromRecord(record));
+        case DVALRecord():
+          // cabeçalho processado junto aos registros DV
+          break;
+        case LeftMarginRecord(:final margin):
+          sheet.pageMargins.left = margin;
+        case RightMarginRecord(:final margin):
+          sheet.pageMargins.right = margin;
+        case TopMarginRecord(:final margin):
+          sheet.pageMargins.top = margin;
+        case BottomMarginRecord(:final margin):
+          sheet.pageMargins.bottom = margin;
+        case HeaderRecord(:final text):
+          final h = Header.fromRawText(text);
+          sheet.header.left = h.left;
+          sheet.header.center = h.center;
+          sheet.header.right = h.right;
+        case FooterRecord(:final text):
+          final f = Footer.fromRawText(text);
+          sheet.footer.left = f.left;
+          sheet.footer.center = f.center;
+          sheet.footer.right = f.right;
+        case HorizontalPageBreakRecord(:final breaks):
+          for (final b in breaks) {
+            sheet.setRowBreak(b);
+          }
+        case VerticalPageBreakRecord(:final breaks):
+          for (final b in breaks) {
+            sheet.setColumnBreak(b);
+          }
+        case PrintSetupRecord():
+          sheet.printSetup.paperSize = record.paperSize;
+          sheet.printSetup.scale = record.scale;
+          sheet.printSetup.pageStart = record.pageStart;
+          sheet.printSetup.fitWidth = record.fitWidth;
+          sheet.printSetup.fitHeight = record.fitHeight;
+          sheet.printSetup.landscape = record.landscape;
+          sheet.printSetup.copies = record.copies;
+        case ProtectRecord(:final isProtected):
+          sheet.sheetProtection.isProtected = isProtected;
+        case PasswordRecord(:final passwordHash):
+          sheet.sheetProtection.passwordHashInt = passwordHash;
         case BlankRecord(:final row, :final column, :final xfIndex):
           final cell = sheet.createRow(row).createCell(column);
           cell.cellStyle = HSSFCellStyle(stylesTable, xfIndex);
       }
+      if (record is! CFHeaderRecord && record is! CFRuleRecord) {
+        flushCF();
+      }
+      if (record is! FormulaRecord) {
+        lastFormulaRecord = null;
+        lastFormulaCell = null;
+      }
     }
+    flushCF();
   }
 
   static bool get recordsParsed => true;
@@ -168,6 +319,9 @@ class HSSFWorkbook implements Workbook {
 
   @override
   Iterable<HSSFSheet> get sheets => List.unmodifiable(_sheets);
+
+  @override
+  HSSFCreationHelper getCreationHelper() => HSSFCreationHelper(this);
 
   @override
   HSSFSheet createSheet([String? name]) {
@@ -218,7 +372,7 @@ class HSSFWorkbook implements Workbook {
   }
 
   @override
-  Uint8List saveToBytes() {
+  Uint8List saveToBytes({String? password}) {
     final sst = SSTRecord();
     final wbRecords = <Record>[BOFRecord.createWorkbook()];
 
@@ -244,6 +398,21 @@ class HSSFWorkbook implements Workbook {
     final sheetRecordLists = <List<Record>>[];
     for (final sheet in _sheets) {
       final sRecords = <Record>[BOFRecord.createSheet()];
+
+      // DefaultColWidth e ColumnInfoRecords
+      if (sheet.defaultColumnWidth != 8.0) {
+        sRecords.add(DefaultColWidthRecord(sheet.defaultColumnWidth.toInt()));
+      }
+      final sortedCols = sheet.columnWidths.keys.toList()..sort();
+      for (final col in sortedCols) {
+        final w = sheet.columnWidths[col]!;
+        sRecords.add(ColumnInfoRecord(
+          firstCol: col,
+          lastCol: col,
+          colWidth: (w * 256).toInt(),
+        ));
+      }
+
       var maxRow = 0;
       var maxCol = 0;
 
@@ -255,39 +424,144 @@ class HSSFWorkbook implements Workbook {
           if (cell.columnIndex > maxCol) maxCol = cell.columnIndex;
           final xfIndex = cell.cellStyle?.index ?? 0x000F;
           switch (cell.cellType) {
-            case cellTypeString:
-            final idx = sst.addString(cell.stringCellValue);
-            sRecords.add(LabelSSTRecord(row: cell.rowIndex, column: cell.columnIndex, sstIndex: idx, xfIndex: xfIndex));
-            case cellTypeNumeric:
-            sRecords.add(NumberRecord(row: cell.rowIndex, column: cell.columnIndex, value: cell.numericCellValue, xfIndex: xfIndex));
-            case cellTypeFormula:
-            final formulaText = cell.cellFormula;
-            Uint8List? tokens;
-            if (formulaText != null) {
-              try {
-                tokens = encodeFormulaToPtgBytes(parseFormula(formulaText));
-              } catch (_) {
-                // Formula fora do escopo de encodeFormulaToPtgBytes/parseFormula
-                // (ex.: PtgEncodeException, FormulaParseException): mantem o
-                // fallback anterior a esta integracao (so o valor cacheado,
-                // sem tokens rgce), sem quebrar o save.
-                tokens = null;
+            case CellType.string:
+              final idx = sst.addString(cell.stringCellValue);
+              sRecords.add(LabelSSTRecord(row: cell.rowIndex, column: cell.columnIndex, sstIndex: idx, xfIndex: xfIndex));
+            case CellType.numeric:
+              sRecords.add(NumberRecord(row: cell.rowIndex, column: cell.columnIndex, value: cell.numericCellValue, xfIndex: xfIndex));
+            case CellType.boolean:
+              sRecords.add(BoolErrRecord.boolVal(row: cell.rowIndex, column: cell.columnIndex, value: cell.booleanCellValue, xfIndex: xfIndex));
+            case CellType.error:
+              sRecords.add(BoolErrRecord.errorVal(row: cell.rowIndex, column: cell.columnIndex, errorCode: 0x0F, xfIndex: xfIndex));
+            case CellType.formula:
+              final formulaText = cell.cellFormula;
+              Uint8List? tokens;
+              if (formulaText != null) {
+                try {
+                  tokens = encodeFormulaToPtgBytes(parseFormula(formulaText));
+                } catch (_) {
+                  tokens = null;
+                }
               }
-            }
-            sRecords.add(FormulaRecord(
-              row: cell.rowIndex,
-              column: cell.columnIndex,
-              value: cell.numericCellValue,
-              tokenBytes: tokens,
-              xfIndex: xfIndex,
-            ));
+              final cellVal = cell.value;
+              final isStr = cellVal is FormulaValue && cellVal.cached is TextValue;
+              sRecords.add(FormulaRecord(
+                row: cell.rowIndex,
+                column: cell.columnIndex,
+                value: isStr ? 0 : cell.numericCellValue,
+                tokenBytes: tokens,
+                xfIndex: xfIndex,
+                isStringResult: isStr,
+              ));
+              if (isStr) {
+                final text = (cellVal.cached as TextValue).value;
+                sRecords.add(StringRecord(text));
+              }
             default:
-            sRecords.add(BlankRecord(row: cell.rowIndex, column: cell.columnIndex, xfIndex: xfIndex));
+              sRecords.add(BlankRecord(row: cell.rowIndex, column: cell.columnIndex, xfIndex: xfIndex));
           }
         }
       }
 
-      sRecords.insert(1, DimensionsRecord(firstRow: 0, lastRow: maxRow, firstCol: 0, lastCol: maxCol));
+      // Inserir DimensionsRecord logo antes dos records de linhas/celulas
+      final dimPos = sRecords.indexWhere((r) => r is RowRecord);
+      final insertPos = dimPos >= 0 ? dimPos : sRecords.length;
+      sRecords.insert(insertPos, DimensionsRecord(firstRow: 0, lastRow: maxRow, firstCol: 0, lastCol: maxCol));
+
+      // WindowTwo e Pane
+      final win2 = WindowTwoRecord();
+      win2.displayGridlines = sheet.displayGridlines;
+      win2.displayRowColHeadings = sheet.displayRowColHeadings;
+      if (sheet.freezePaneColSplit > 0 || sheet.freezePaneRowSplit > 0) {
+        win2.freezePanes = true;
+        sRecords.add(PaneRecord(
+          x: sheet.freezePaneColSplit,
+          y: sheet.freezePaneRowSplit,
+          topRow: sheet.freezePaneRowSplit,
+          leftColumn: sheet.freezePaneColSplit,
+        ));
+      }
+      sRecords.add(win2);
+
+      // Margins
+      sRecords.add(TopMarginRecord(sheet.pageMargins.top));
+      sRecords.add(BottomMarginRecord(sheet.pageMargins.bottom));
+      sRecords.add(LeftMarginRecord(sheet.pageMargins.left));
+      sRecords.add(RightMarginRecord(sheet.pageMargins.right));
+
+      // Header & Footer
+      final hText = sheet.header.toRawText();
+      if (hText.isNotEmpty) {
+        sRecords.add(HeaderRecord(hText));
+      }
+      final fText = sheet.footer.toRawText();
+      if (fText.isNotEmpty) {
+        sRecords.add(FooterRecord(fText));
+      }
+
+      // Page Breaks
+      if (sheet.rowBreaks.isNotEmpty) {
+        sRecords.add(HorizontalPageBreakRecord(sheet.rowBreaks));
+      }
+      if (sheet.colBreaks.isNotEmpty) {
+        sRecords.add(VerticalPageBreakRecord(sheet.colBreaks));
+      }
+
+      // PrintSetup
+      final ps = sheet.printSetup;
+      sRecords.add(PrintSetupRecord(
+        paperSize: ps.paperSize,
+        scale: ps.scale,
+        pageStart: ps.pageStart,
+        fitWidth: ps.fitWidth,
+        fitHeight: ps.fitHeight,
+        options: ps.landscape ? 0x02 : 0x00,
+        headerMargin: sheet.pageMargins.header,
+        footerMargin: sheet.pageMargins.footer,
+        copies: ps.copies,
+      ));
+
+      // Protection
+      if (sheet.isProtected) {
+        sRecords.add(ProtectRecord(isProtected: true));
+        if (sheet.sheetProtection.passwordHashInt != null) {
+          sRecords.add(PasswordRecord(sheet.sheetProtection.passwordHashInt!));
+        }
+      }
+
+      // MergeCellsRecord
+      if (sheet.mergedRegions.isNotEmpty) {
+        sRecords.add(MergeCellsRecord(sheet.mergedRegions));
+      }
+
+      // AutoFilterInfoRecord
+      if (sheet.autoFilter != null) {
+        final range = sheet.autoFilter!;
+        final numCols = range.lastCol - range.firstCol + 1;
+        sRecords.add(AutoFilterInfoRecord(numCols));
+      }
+
+      // HyperlinkRecords
+      for (final hl in sheet.hyperlinks) {
+        sRecords.add(hl.record);
+      }
+
+      // ConditionalFormatting records (CFHeaderRecord + CFRuleRecords)
+      for (final cf in sheet.conditionalFormattings) {
+        sRecords.add(cf.createHeaderRecord());
+        for (final rule in cf.rules) {
+          sRecords.add(rule.createCFRuleRecord());
+        }
+      }
+
+      // DataValidation records (DVALRecord + DVRecords)
+      if (sheet.getDataValidations().isNotEmpty) {
+        sRecords.add(DVALRecord(dvNo: sheet.getDataValidations().length));
+        for (final dv in sheet.getDataValidations()) {
+          sRecords.add(dv.createDVRecord());
+        }
+      }
+
       sRecords.add(const EOFRecord());
       sheetRecordLists.add(sRecords);
     }
@@ -321,136 +595,18 @@ class HSSFWorkbook implements Workbook {
 
     final wbStreamBytes = wbStreamBuilder.toBytes();
 
-    // Empacotar em um POIFS OLE2 FileSystem
-    return _buildOle2FileSystem(wbStreamBytes);
-  }
-
-  static Uint8List _buildOle2FileSystem(Uint8List wbStreamBytes) {
-    const sectorSize = 512;
-    const miniCutoff = 4096;
-
-    final isMini = wbStreamBytes.length < miniCutoff;
-
-    // Setor 0: Mini Stream (se < 4096) ou Primeiro Setor do Workbook (se >= 4096)
-    final root = RootProperty(startBlock: isMini ? 0 : -2, size: isMini ? _ceilSector(wbStreamBytes.length, sectorSize) : 0);
-    final doc = DocumentProperty(
-      name: 'Workbook',
-      startBlock: 0,
-      size: wbStreamBytes.length,
-    );
-    root.children.add(doc);
-    root.childPropertyIndex = 1;
-
-    final propTable = PropertyTable.parse(Uint8List.fromList([
-      ...root.toBytes(),
-      ...doc.toBytes(),
-    ]));
-    final propBytes = propTable.toBytes();
-
-    final sectors = <Uint8List>[];
-
-    if (isMini) {
-      // 1. Mini Stream no Setor 0 (e subsequentes se necessário)
-      final miniSectorsCount = _ceilSector(wbStreamBytes.length, 64) ~/ 64;
-      final miniFatValues = List<int>.generate(miniSectorsCount, (i) => i == miniSectorsCount - 1 ? BATConstants.endOfChain : i + 1);
-      final miniFatBlock = BATBlock(miniFatValues);
-
-      final paddedWb = Uint8List(_ceilSector(wbStreamBytes.length, sectorSize));
-      paddedWb.setRange(0, wbStreamBytes.length, wbStreamBytes);
-
-      for (var i = 0; i < paddedWb.length ~/ sectorSize; i++) {
-        sectors.add(paddedWb.sublist(i * sectorSize, (i + 1) * sectorSize));
-      }
-
-      final propSectorIdx = sectors.length;
-      final paddedProp = Uint8List(_ceilSector(propBytes.length, sectorSize));
-      paddedProp.setRange(0, propBytes.length, propBytes);
-      for (var i = 0; i < paddedProp.length ~/ sectorSize; i++) {
-        sectors.add(paddedProp.sublist(i * sectorSize, (i + 1) * sectorSize));
-      }
-
-      final miniFatSectorIdx = sectors.length;
-      sectors.add(miniFatBlock.toBytes(sectorSize));
-
-      final fatSectorIdx = sectors.length;
-      final fatValues = List<int>.filled(sectors.length + 1, BATConstants.endOfChain);
-      for (var i = 0; i < propSectorIdx - 1; i++) {
-        fatValues[i] = i + 1;
-      }
-      fatValues[propSectorIdx - 1] = BATConstants.endOfChain; // fim do mini stream
-      fatValues[propSectorIdx] = BATConstants.endOfChain; // fim do prop table
-      fatValues[miniFatSectorIdx] = BATConstants.endOfChain; // fim do mini fat
-      fatValues[fatSectorIdx] = BATConstants.fatSector;
-
-      sectors.add(BATBlock(fatValues).toBytes(sectorSize));
-
-      final header = HeaderBlock(
-        bigBlockSize: sectorSize,
-        bATCount: 1,
-        propertyStart: propSectorIdx,
-        sbatStart: miniFatSectorIdx,
-        sbatCount: 1,
-        xbatStart: -2,
-        xbatCount: 0,
-        bATArray: [fatSectorIdx],
-      );
-
-      final result = BytesBuilder(copy: false);
-      result.add(header.toBytes());
-      for (final s in sectors) {
-        result.add(s);
-      }
-      return result.toBytes();
-    } else {
-      // Stream principal grande (>= 4096 bytes)
-      final wbSectorsCount = _ceilSector(wbStreamBytes.length, sectorSize) ~/ sectorSize;
-      final paddedWb = Uint8List(wbSectorsCount * sectorSize);
-      paddedWb.setRange(0, wbStreamBytes.length, wbStreamBytes);
-
-      for (var i = 0; i < wbSectorsCount; i++) {
-        sectors.add(paddedWb.sublist(i * sectorSize, (i + 1) * sectorSize));
-      }
-
-      final propSectorIdx = sectors.length;
-      final paddedProp = Uint8List(_ceilSector(propBytes.length, sectorSize));
-      paddedProp.setRange(0, propBytes.length, propBytes);
-      for (var i = 0; i < paddedProp.length ~/ sectorSize; i++) {
-        sectors.add(paddedProp.sublist(i * sectorSize, (i + 1) * sectorSize));
-      }
-
-      final fatSectorIdx = sectors.length;
-      final fatValues = List<int>.filled(sectors.length + 1, BATConstants.endOfChain);
-      for (var i = 0; i < wbSectorsCount - 1; i++) {
-        fatValues[i] = i + 1;
-      }
-      fatValues[wbSectorsCount - 1] = BATConstants.endOfChain;
-      fatValues[propSectorIdx] = BATConstants.endOfChain;
-      fatValues[fatSectorIdx] = BATConstants.fatSector;
-
-      sectors.add(BATBlock(fatValues).toBytes(sectorSize));
-
-      final header = HeaderBlock(
-        bigBlockSize: sectorSize,
-        bATCount: 1,
-        propertyStart: propSectorIdx,
-        sbatStart: -2,
-        sbatCount: 0,
-        xbatStart: -2,
-        xbatCount: 0,
-        bATArray: [fatSectorIdx],
-      );
-
-      final result = BytesBuilder(copy: false);
-      result.add(header.toBytes());
-      for (final s in sectors) {
-        result.add(s);
-      }
-      return result.toBytes();
+    final streams = <String, Uint8List>{'Workbook': wbStreamBytes};
+    if (summaryInformation != null) {
+      streams[SummaryInformation.defaultStreamName] =
+          summaryInformation!.toBytes();
     }
-  }
+    if (documentSummaryInformation != null) {
+      streams[DocumentSummaryInformation.defaultStreamName] =
+          documentSummaryInformation!.toBytes();
+    }
 
-  static int _ceilSector(int size, int sectorSize) {
-    return ((size + sectorSize - 1) ~/ sectorSize) * sectorSize;
+    // Empacotar em um POIFS OLE2 FileSystem
+    return POIFSFileSystem.createPackage(streams);
   }
 }
 

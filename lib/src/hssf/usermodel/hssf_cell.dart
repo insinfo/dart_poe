@@ -7,6 +7,8 @@ import '../../ss/usermodel/cell_type.dart';
 import '../../ss/usermodel/cell_value.dart';
 import '../../ss/usermodel/comment.dart';
 import '../../ss/usermodel/date_util.dart';
+import '../../ss/usermodel/hyperlink.dart';
+import 'hssf_hyperlink.dart';
 import 'hssf_row.dart';
 
 class HSSFCell implements Cell {
@@ -36,6 +38,34 @@ class HSSFCell implements Cell {
 
   @override
   set cellComment(Comment? comment) => _comment = comment;
+
+  @override
+  Hyperlink? get hyperlink =>
+      row.sheet.getHyperlink(rowIndex, columnIndex);
+
+  @override
+  set hyperlink(Hyperlink? link) {
+    if (link == null) {
+      row.sheet.removeHyperlink(rowIndex, columnIndex);
+      return;
+    }
+    link.firstRow = rowIndex;
+    link.lastRow = rowIndex;
+    link.firstColumn = columnIndex;
+    link.lastColumn = columnIndex;
+    if (link is HSSFHyperlink) {
+      row.sheet.setHyperlink(link);
+    } else {
+      final hl = HSSFHyperlink(link.type)
+        ..firstRow = rowIndex
+        ..lastRow = rowIndex
+        ..firstColumn = columnIndex
+        ..lastColumn = columnIndex
+        ..address = link.address
+        ..label = link.label;
+      row.sheet.setHyperlink(hl);
+    }
+  }
 
   @override
   CellStyle? get cellStyle => _style;
@@ -117,6 +147,9 @@ class HSSFCell implements Cell {
       _formula = formula.startsWith('=') ? formula.substring(1) : formula;
     }
   }
+
+  @override
+  void setCellFormula(String? formula) => cellFormula = formula;
 
   @override
   CellValue get value => switch (_type) {

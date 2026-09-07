@@ -10,11 +10,17 @@ import '../../ss/usermodel/cell_type.dart';
 import '../../ss/usermodel/cell_value.dart' as uv;
 import '../../ss/usermodel/date_util.dart';
 import 'xssf_cell.dart';
+import 'xssf_table.dart';
 import 'xssf_workbook.dart';
 
 class XSSFFormulaEvaluator implements FormulaContext {
   final XSSFWorkbook workbook;
   String _currentSheet;
+  int? _currentRow;
+  int? _currentCol;
+
+  int? get currentRow => _currentRow;
+  int? get currentCol => _currentCol;
 
   final Map<String, EvalValue> _cache = {};
   final Set<String> _visiting = {};
@@ -26,11 +32,22 @@ class XSSFFormulaEvaluator implements FormulaContext {
   /// Avalia a celula (deve ser formula) e retorna seu valor como CellValue.
   uv.CellValue evaluate(XSSFCell cell) {
     _currentSheet = cell.row.sheet.sheetName;
+    _currentRow = cell.row.rowNum;
+    _currentCol = cell.columnIndex;
     final formula = cell.cellFormula;
     if (formula == null) return cell.value;
     final ev = FormulaEvaluator(this);
     final result = ev.evaluateString(formula);
     return _toCellValue(result);
+  }
+
+  /// Avalia uma string de formula diretamente no contexto de uma celula ou planilha
+  EvalValue evaluateFormula(String formula, {int? row, int? col, String? sheet}) {
+    if (sheet != null) _currentSheet = sheet;
+    _currentRow = row;
+    _currentCol = col;
+    final ev = FormulaEvaluator(this);
+    return ev.evaluateString(formula);
   }
 
   /// Avalia a formula e grava o valor em cache na celula (setCellValue),
@@ -86,6 +103,111 @@ class XSSFFormulaEvaluator implements FormulaContext {
     }
     _cache[key] = result;
     return result;
+  }
+
+  @override
+  EvalValue resolveStructuredReference(
+    String? tableName,
+    String column, {
+    bool isThisRow = false,
+    String? specialSection,
+  }) {
+    // 1. Encontrar a tabela alvo
+    XSSFTable? table;
+    if (tableName != null) {
+      final uName = tableName.toUpperCase();
+      for (final s in workbook.sheets) {
+        for (final t in s.tables) {
+          if (t.name.toUpperCase() == uName || t.displayName.toUpperCase() == uName) {
+            table = t;
+            break;
+          }
+        }
+        if (table != null) break;
+      }
+    } else {
+      final curSheet = workbook.getSheet(_currentSheet);
+      if (curSheet != null) {
+        if (_currentRow != null) {
+          for (final t in curSheet.tables) {
+            if (_currentRow! >= t.startRow && _currentRow! <= t.endRow) {
+              table = t;
+              break;
+            }
+          }
+        }
+        table ??= curSheet.tables.firstOrNull;
+      }
+    }
+
+    if (table == null) return const ErrVal('#NAME?');
+
+    // 2. Encontrar coluna
+    var colIdx = -1;
+    if (column.isNotEmpty) {
+      colIdx = table.findColumnIndex(column);
+      if (colIdx == -1) return const ErrVal('#NAME?');
+    }
+
+    final sheetName = table.sheet.sheetName;
+    final sheetCol = colIdx != -1 ? table.startCol + colIdx : table.startCol;
+
+    // 3. Linha corrente (@)
+    if (isThisRow) {
+      if (_currentRow == null || colIdx == -1) return const ErrVal('#VALUE!');
+      return resolveCell(sheetName, _currentRow!, sheetCol);
+    }
+
+    // 4. Seções especiais (#Headers, #Totals, #All, #Data)
+    final sec = specialSection?.toUpperCase();
+    if (sec == '#HEADERS') {
+      if (table.headerRowCount == 0) return const ErrVal('#REF!');
+      if (colIdx != -1) {
+        return resolveCell(sheetName, table.startRow, sheetCol);
+      }
+      final headerRow = <EvalValue>[];
+      for (var c = table.startCol; c <= table.endCol; c++) {
+        headerRow.add(resolveCell(sheetName, table.startRow, c));
+      }
+      return RangeVal([headerRow]);
+    }
+
+    if (sec == '#TOTALS') {
+      if (table.totalsRowCount == 0) return const ErrVal('#REF!');
+      final totRow = table.endRow;
+      if (colIdx != -1) {
+        return resolveCell(sheetName, totRow, sheetCol);
+      }
+      final totalsRow = <EvalValue>[];
+      for (var c = table.startCol; c <= table.endCol; c++) {
+        totalsRow.add(resolveCell(sheetName, totRow, c));
+      }
+      return RangeVal([totalsRow]);
+    }
+
+    int startR = table.startRow + table.headerRowCount;
+    int endR = table.endRow - table.totalsRowCount;
+
+    if (sec == '#ALL') {
+      startR = table.startRow;
+      endR = table.endRow;
+    }
+
+    if (startR > endR) return const ErrVal('#REF!');
+
+    final rows = <List<EvalValue>>[];
+    for (var r = startR; r <= endR; r++) {
+      if (colIdx != -1) {
+        rows.add([resolveCell(sheetName, r, sheetCol)]);
+      } else {
+        final rowVals = <EvalValue>[];
+        for (var c = table.startCol; c <= table.endCol; c++) {
+          rowVals.add(resolveCell(sheetName, r, c));
+        }
+        rows.add(rowVals);
+      }
+    }
+    return RangeVal(rows);
   }
 
   EvalValue _scalarOf(XSSFCell cell) {

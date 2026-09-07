@@ -158,6 +158,8 @@ class XmlElement extends XmlNode {
     return null;
   }
 
+  XmlElement? firstChildNamed(String qname) => firstChild(qname);
+
   /// Filhos diretos com o [qname] dado.
   Iterable<XmlElement> childrenNamed(String qname) sync* {
     for (final child in children) {

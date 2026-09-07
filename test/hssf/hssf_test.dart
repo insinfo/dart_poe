@@ -114,5 +114,97 @@ void main() {
       expect(reabertoXlsx.getSheetAt(0).sheetName, 'PlanXLSX');
       expect(reabertoXlsx.getSheetAt(0).getRow(0)!.getCell(0)!.stringCellValue, 'Dados XLSX');
     });
+
+    test('round-trip de booleano, erro, merges, larguras de coluna e freeze panes em .xls', () {
+      final wb = HSSFWorkbook();
+      final sheet = wb.createSheet('Formatacao');
+
+      // 1. Células booleana e de erro
+      final row0 = sheet.createRow(0);
+      row0.createCell(0).setCellValue(true);
+      row0.createCell(1).setCellValue(false);
+      row0.createCell(2).setCellValue(const ErrorValue('#VALUE!'));
+
+      // 2. Largura de coluna
+      sheet.defaultColumnWidth = 10;
+      sheet.setColumnWidth(0, 15.5);
+      sheet.setColumnWidth(2, 20.0);
+
+      // 3. Mesclagem de células
+      sheet.addMergedRegion(CellRangeAddress(1, 2, 0, 3)); // A2:D3
+
+      // 4. Configurações visuais (linhas de grade e congelamento)
+      sheet.displayGridlines = false;
+      sheet.createFreezePane(1, 2);
+
+      // Salva e recarrega
+      final bytes = wb.saveToBytes();
+      final reloaded = HSSFWorkbook.fromBytes(bytes);
+      final rSheet = reloaded.getSheetAt(0);
+
+      // Verificações
+      expect(rSheet.getRow(0)!.getCell(0)!.cellType, CellType.boolean);
+      expect(rSheet.getRow(0)!.getCell(0)!.booleanCellValue, isTrue);
+
+      expect(rSheet.getRow(0)!.getCell(1)!.cellType, CellType.boolean);
+      expect(rSheet.getRow(0)!.getCell(1)!.booleanCellValue, isFalse);
+
+      expect(rSheet.getRow(0)!.getCell(2)!.cellType, CellType.error);
+
+      expect(rSheet.getColumnWidth(0), closeTo(15.5, 0.1));
+      expect(rSheet.getColumnWidth(2), closeTo(20.0, 0.1));
+
+      expect(rSheet.mergedRegions.length, 1);
+      expect(rSheet.mergedRegions[0].formatAsString(), 'A2:D3');
+
+      expect(rSheet.displayGridlines, isFalse);
+      expect(rSheet.freezePaneColSplit, 1);
+      expect(rSheet.freezePaneRowSplit, 2);
+    });
+
+    test('HSSFFormulaEvaluator: avalia fórmulas matemáticas e de texto em HSSFWorkbook', () {
+      final wb = HSSFWorkbook();
+      final sheet = wb.createSheet('Calculo');
+
+      final r0 = sheet.createRow(0);
+      r0.createCell(0).setCellValue(10.0); // A1
+      r0.createCell(1).setCellValue(25.0); // B1
+
+      final r1 = sheet.createRow(1);
+      r1.createCell(0).setCellValue('Dart'); // A2
+      r1.createCell(1).setCellValue('Excel'); // B2
+
+      final r2 = sheet.createRow(2);
+      final fMath = r2.createCell(0)..cellFormula = 'A1+B1*2'; // 10 + 50 = 60
+      final fText = r2.createCell(1)..cellFormula = 'CONCATENATE(A2, " ", B2)'; // "Dart Excel"
+
+      final evaluator = HSSFFormulaEvaluator(wb);
+
+      // Avaliação sob demanda
+      final resMath = evaluator.evaluate(fMath);
+      expect(resMath, isA<NumberValue>());
+      expect((resMath as NumberValue).value, 60.0);
+
+      final resText = evaluator.evaluate(fText);
+      expect(resText, isA<TextValue>());
+      expect((resText as TextValue).value, 'Dart Excel');
+
+      // evaluateAll popula as células com FormulaValue(formula, cached)
+      evaluator.evaluateAll();
+      expect(fMath.numericCellValue, 60.0);
+
+      // Salva em bytes e confere se a fórmula de texto é gravada com StringRecord
+      final bytes = wb.saveToBytes();
+      final reloaded = HSSFWorkbook.fromBytes(bytes);
+      final rSheet = reloaded.getSheetAt(0);
+
+      final reloadedTextFormula = rSheet.getRow(2)!.getCell(1)!;
+      expect(reloadedTextFormula.cellType, CellType.formula);
+      expect(reloadedTextFormula.cellFormula, 'CONCATENATE(A2," ",B2)');
+      final cachedVal = reloadedTextFormula.value;
+      expect(cachedVal, isA<FormulaValue>());
+      expect((cachedVal as FormulaValue).cached, isA<TextValue>());
+      expect(((cachedVal).cached as TextValue).value, 'Dart Excel');
+    });
   });
 }

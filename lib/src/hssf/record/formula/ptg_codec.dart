@@ -400,5 +400,12 @@ List<Ptg> _lower(Expr e) {
         argTokens.addAll(_lower(a));
       }
       return [...argTokens, FuncVarPtg(args.length, idx)];
+    case StructuredRefExpr():
+      throw PtgEncodeException(
+          'Referencias estruturadas de tabela sao exclusivas do formato OOXML (.xlsx) '
+          'e nao sao suportadas no BIFF8 legado (.xls).');
+    case NameExpr():
+      throw PtgEncodeException(
+          'Nomes e variaveis definidos nao suportados no BIFF8 legado (.xls).');
   }
 }

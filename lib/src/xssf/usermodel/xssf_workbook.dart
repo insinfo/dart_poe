@@ -8,12 +8,16 @@ import 'dart:typed_data';
 import '../../common/util/iterables.dart';
 import '../../common/xml/dom.dart';
 import '../../ooxml/opc/opc.dart';
+import '../../poifs/crypt/encryption_info.dart';
+import '../../poifs/crypt/encryptor.dart';
+import '../../poifs/filesystem/poifs_file_system.dart';
 import '../../ss/usermodel/cell_style.dart';
 import '../../ss/usermodel/picture_data.dart';
 import '../../ss/usermodel/workbook.dart';
 import '../model/shared_strings_table.dart';
 import '../model/styles_table.dart';
 import 'xssf_cell_style.dart';
+import 'xssf_creation_helper.dart';
 import 'xssf_font.dart';
 import 'xssf_picture_data.dart';
 import 'xssf_relation.dart';
@@ -83,9 +87,11 @@ class XSSFWorkbook implements Workbook {
   List<PictureData> getAllPictures() => List.unmodifiable(_pictures);
 
   /// Abre um .xlsx a partir de bytes.
-  factory XSSFWorkbook.fromBytes(Uint8List bytes) {
-    final pkg = OPCPackage.open(bytes);
+  factory XSSFWorkbook.fromBytes(Uint8List bytes) =>
+      XSSFWorkbook.fromPackage(OPCPackage.open(bytes));
 
+  /// Abre um .xlsx a partir de um [OPCPackage].
+  factory XSSFWorkbook.fromPackage(OPCPackage pkg) {
     // 1. localizar a parte workbook via relacao officeDocument.
     final rootRel = pkg
         .getRelationships()
@@ -199,6 +205,9 @@ class XSSFWorkbook implements Workbook {
   Iterable<XSSFSheet> get sheets => List.unmodifiable(_sheets);
 
   @override
+  XSSFCreationHelper getCreationHelper() => XSSFCreationHelper(this);
+
+  @override
   XSSFCellStyle createCellStyle() =>
       XSSFCellStyle(stylesTable, stylesTable.createXf());
 
@@ -220,7 +229,7 @@ class XSSFWorkbook implements Workbook {
   // ---- escrita ----
 
   @override
-  Uint8List saveToBytes() {
+  Uint8List saveToBytes({String? password, EncryptionMode encryptionMode = EncryptionMode.agile}) {
     // 1. content types
     package.contentTypes
       ..addDefault('rels',
@@ -246,6 +255,7 @@ class XSSFWorkbook implements Workbook {
     // 4. sheets -> partes + relacoes do workbook
     final wbRels = wbPart.getRelationships();
     final sheetRelIds = <XSSFSheet, String>{};
+    final pivotCacheRelIds = <int, String>{};
     for (var i = 0; i < _sheets.length; i++) {
       final sheet = _sheets[i];
       final part = package.getPart(sheet.partName) ??
@@ -277,6 +287,30 @@ class XSSFWorkbook implements Workbook {
 
         var rel = part.getRelationships().byType(XSSFRelation.relComments).firstOrNull;
         rel ??= part.addRelationship(XSSFRelation.relComments, commPartName);
+      }
+
+      for (final pt in sheet.pivotTables) {
+        final ptPart = package.getPart(pt.pivotTablePart.partName) ??
+            package.createPart(pt.pivotTablePart.partName, XSSFRelation.ctPivotTable);
+        ptPart.contentType = XSSFRelation.ctPivotTable;
+        package.contentTypes.addOverride(ptPart.partName, XSSFRelation.ctPivotTable);
+        ptPart.setString(pt.toPivotTableXml());
+
+        final cdPart = package.getPart(pt.cacheDefinitionPart.partName) ??
+            package.createPart(pt.cacheDefinitionPart.partName, XSSFRelation.ctPivotCacheDefinition);
+        cdPart.contentType = XSSFRelation.ctPivotCacheDefinition;
+        package.contentTypes.addOverride(cdPart.partName, XSSFRelation.ctPivotCacheDefinition);
+        cdPart.setString(pt.toCacheDefinitionXml());
+
+        var rel = part.getRelationships().byType(XSSFRelation.relPivotTable).where((r) => r.target == ptPart.partName).firstOrNull;
+        rel ??= part.addRelationship(XSSFRelation.relPivotTable, ptPart.partName);
+
+        var ptRel = ptPart.getRelationships().byType(XSSFRelation.relPivotCacheDefinition).firstOrNull;
+        ptRel ??= ptPart.addRelationship(XSSFRelation.relPivotCacheDefinition, cdPart.partName, id: pt.cacheRelId);
+
+        var wbRel = wbRels.byType(XSSFRelation.relPivotCacheDefinition).where((r) => PackagingURIHelper.resolvePartName(wbPart.partName, r.target) == cdPart.partName).firstOrNull;
+        wbRel ??= wbPart.addRelationship(XSSFRelation.relPivotCacheDefinition, cdPart.partName);
+        pivotCacheRelIds[pt.id] = wbRel.id;
       }
 
       part.setString(sheet.toXmlString());
@@ -314,13 +348,20 @@ class XSSFWorkbook implements Workbook {
       }
     }
 
-    // 7. workbook.xml (com os r:id das sheets)
-    wbPart.setString(_buildWorkbookXml(sheetRelIds));
+    // 7. workbook.xml (com os r:id das sheets e pivotCaches)
+    wbPart.setString(_buildWorkbookXml(sheetRelIds, pivotCacheRelIds));
 
-    return package.saveToBytes();
+    final plainBytes = package.saveToBytes();
+    if (password != null && password.isNotEmpty) {
+      final info = EncryptionInfo(encryptionMode);
+      final encryptor = Encryptor.getInstance(info);
+      final streams = encryptor.encrypt(plainBytes, password);
+      return POIFSFileSystem.createPackage(streams);
+    }
+    return plainBytes;
   }
 
-  String _buildWorkbookXml(Map<XSSFSheet, String> sheetRelIds) {
+  String _buildWorkbookXml(Map<XSSFSheet, String> sheetRelIds, [Map<int, String> pivotCacheRelIds = const {}]) {
     final attrs = _wbRootAttributes.isNotEmpty
         ? _wbRootAttributes.map((a) => a.copy()).toList()
         : [
@@ -363,6 +404,17 @@ class XSSFWorkbook implements Workbook {
 
     // recalculo ao abrir
     children.add(XmlElement('calcPr', [XmlAttribute('fullCalcOnLoad', '1')]));
+
+    if (pivotCacheRelIds.isNotEmpty) {
+      final pivotCachesEl = XmlElement('pivotCaches');
+      for (final entry in pivotCacheRelIds.entries) {
+        pivotCachesEl.add(XmlElement('pivotCache', [
+          XmlAttribute('cacheId', '${entry.key}'),
+          XmlAttribute('r:id', entry.value),
+        ]));
+      }
+      children.add(pivotCachesEl);
+    }
 
     final elementList = children.whereType<XmlElement>().toList();
     final nonElements = children.where((n) => n is! XmlElement).toList();

@@ -159,12 +159,62 @@ class _Parser {
         if (upper == 'FALSE') return const BoolLit(false);
         final ref = tryParseA1(t.text);
         if (ref == null) {
-          return const ErrorLit('#NAME?');
+          return NameExpr(t.text);
         }
         return _maybeRange(null, ref);
+      case TokenKind.structuredRef:
+        _next();
+        return _parseStructuredRef(t.text);
       default:
         _fail('Token inesperado `${t.text}`', t.pos);
     }
+  }
+
+  StructuredRefExpr _parseStructuredRef(String text) {
+    final bracketIdx = text.indexOf('[');
+    if (bracketIdx == -1) return const StructuredRefExpr(column: '');
+    final tableName =
+        bracketIdx > 0 ? text.substring(0, bracketIdx).trim() : null;
+    final inside = text.substring(bracketIdx + 1, text.length - 1).trim();
+
+    String? specialSection;
+    var isThisRow = false;
+    var col = inside;
+
+    if (inside.contains('],[')) {
+      final parts = inside
+          .split('],[')
+          .map((p) => p.replaceAll('[', '').replaceAll(']', '').trim())
+          .toList();
+      for (final p in parts) {
+        if (p.startsWith('#')) {
+          specialSection = p;
+        } else if (p.startsWith('@')) {
+          isThisRow = true;
+          col = p.substring(1).trim();
+        } else {
+          col = p;
+        }
+      }
+    } else {
+      if (inside.startsWith('@')) {
+        isThisRow = true;
+        col = inside.substring(1).trim();
+      } else if (inside.startsWith('#')) {
+        specialSection = inside;
+        col = '';
+      }
+      if (col.startsWith('[') && col.endsWith(']')) {
+        col = col.substring(1, col.length - 1).trim();
+      }
+    }
+
+    return StructuredRefExpr(
+      tableName: tableName,
+      column: col,
+      isThisRow: isThisRow,
+      specialSection: specialSection,
+    );
   }
 
   Expr _parseSheetRef(String sheet, int pos) {

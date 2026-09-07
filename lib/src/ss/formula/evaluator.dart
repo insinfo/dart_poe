@@ -6,12 +6,19 @@ library;
 import 'dart:math' as math;
 
 import '../usermodel/date_util.dart';
+import '../util/cell_reference.dart';
 import 'ast.dart';
 import 'eval_value.dart';
+import 'functions/dynamic_array.dart';
+import 'functions/financial.dart';
+import 'functions/matrix.dart';
+import 'functions/statistical.dart';
 import 'parser.dart';
 
 class FormulaEvaluator {
   final FormulaContext context;
+  final Map<String, EvalValue> _letScope = {};
+
   FormulaEvaluator(this.context);
 
   /// Avalia a string [formula] (sem '=') no contexto da planilha corrente.
@@ -43,6 +50,11 @@ class FormulaEvaluator {
       case ErrorLit(:final code):
         throw FormulaError(code);
       case RefExpr():
+        if (e.sheet == null && _letScope.isNotEmpty) {
+          final refStr = CellReference.convertNumToColString(e.col) + '${e.row + 1}';
+          final bound = _letScope[refStr.toUpperCase()];
+          if (bound != null) return bound;
+        }
         return context.resolveCell(e.sheet, e.row, e.col);
       case RangeExpr():
         return _evalRange(e);
@@ -52,6 +64,17 @@ class FormulaEvaluator {
         return _binary(op, left, right);
       case FuncCall(:final name, :final args):
         return _func(name, args);
+      case StructuredRefExpr(:final tableName, :final column, :final isThisRow, :final specialSection):
+        return context.resolveStructuredReference(
+          tableName,
+          column,
+          isThisRow: isThisRow,
+          specialSection: specialSection,
+        );
+      case NameExpr(:final name):
+        final bound = _letScope[name.toUpperCase()];
+        if (bound != null) return bound;
+        throw const FormulaError('#NAME?');
     }
   }
 
@@ -727,9 +750,178 @@ class FormulaEvaluator {
         return NumVal(_dimsOf(_arg(args, 0)).$1.toDouble());
       case 'COLUMNS':
         return NumVal(_dimsOf(_arg(args, 0)).$2.toDouble());
+
+      // ---- Financeiras ----
+      case 'PMT':
+        final rate = _asNumber(_eval(_arg(args, 0)));
+        final nper = _asNumber(_eval(_arg(args, 1)));
+        final pv = _asNumber(_eval(_arg(args, 2)));
+        final fv = args.length >= 4 ? _asNumber(_eval(args[3])) : 0.0;
+        final type = args.length >= 5 ? _asNumber(_eval(args[4])).toInt() : 0;
+        return NumVal(FinancialFunctions.pmt(rate, nper, pv, fv, type));
+      case 'FV':
+        final rate = _asNumber(_eval(_arg(args, 0)));
+        final nper = _asNumber(_eval(_arg(args, 1)));
+        final pmt = _asNumber(_eval(_arg(args, 2)));
+        final pv = args.length >= 4 ? _asNumber(_eval(args[3])) : 0.0;
+        final type = args.length >= 5 ? _asNumber(_eval(args[4])).toInt() : 0;
+        return NumVal(FinancialFunctions.fv(rate, nper, pmt, pv, type));
+      case 'PV':
+        final rate = _asNumber(_eval(_arg(args, 0)));
+        final nper = _asNumber(_eval(_arg(args, 1)));
+        final pmt = _asNumber(_eval(_arg(args, 2)));
+        final fv = args.length >= 4 ? _asNumber(_eval(args[3])) : 0.0;
+        final type = args.length >= 5 ? _asNumber(_eval(args[4])).toInt() : 0;
+        return NumVal(FinancialFunctions.pv(rate, nper, pmt, fv, type));
+      case 'NPER':
+        final rate = _asNumber(_eval(_arg(args, 0)));
+        final pmt = _asNumber(_eval(_arg(args, 1)));
+        final pv = _asNumber(_eval(_arg(args, 2)));
+        final fv = args.length >= 4 ? _asNumber(_eval(args[3])) : 0.0;
+        final type = args.length >= 5 ? _asNumber(_eval(args[4])).toInt() : 0;
+        return NumVal(FinancialFunctions.nper(rate, pmt, pv, fv, type));
+      case 'NPV':
+        final rate = _asNumber(_eval(_arg(args, 0)));
+        final values = _numbersFromArgs(args.sublist(1));
+        return NumVal(FinancialFunctions.npv(rate, values));
+      case 'IRR':
+        final values = _numbersFromArgs([_arg(args, 0)]);
+        final guess = args.length >= 2 ? _asNumber(_eval(args[1])) : 0.1;
+        return NumVal(FinancialFunctions.irr(values, guess));
+      case 'RATE':
+        final nper = _asNumber(_eval(_arg(args, 0)));
+        final pmt = _asNumber(_eval(_arg(args, 1)));
+        final pv = _asNumber(_eval(_arg(args, 2)));
+        final fv = args.length >= 4 ? _asNumber(_eval(args[3])) : 0.0;
+        final type = args.length >= 5 ? _asNumber(_eval(args[4])).toInt() : 0;
+        final guess = args.length >= 6 ? _asNumber(_eval(args[5])) : 0.1;
+        return NumVal(FinancialFunctions.rate(nper, pmt, pv, fv, type, guess));
+
+      // ---- Estatísticas Avançadas ----
+      case 'STDEV.S':
+        return NumVal(StatisticalFunctions.stdev(_numbersFromArgs(args), sample: true));
+      case 'STDEV.P':
+        return NumVal(StatisticalFunctions.stdev(_numbersFromArgs(args), sample: false));
+      case 'VAR.S':
+        return NumVal(StatisticalFunctions.variance(_numbersFromArgs(args), sample: true));
+      case 'VAR.P':
+        return NumVal(StatisticalFunctions.variance(_numbersFromArgs(args), sample: false));
+      case 'PERCENTILE' || 'PERCENTILE.INC':
+        final ns = _numbersFromArgs([_arg(args, 0)]);
+        final k = _asNumber(_eval(_arg(args, 1)));
+        return NumVal(StatisticalFunctions.percentile(ns, k, inclusive: true));
+      case 'PERCENTILE.EXC':
+        final ns = _numbersFromArgs([_arg(args, 0)]);
+        final k = _asNumber(_eval(_arg(args, 1)));
+        return NumVal(StatisticalFunctions.percentile(ns, k, inclusive: false));
+      case 'RANK.EQ':
+        final val = _asNumber(_eval(_arg(args, 0)));
+        final ns = _numbersFromArgs([_arg(args, 1)]);
+        final ord = args.length >= 3 ? _asNumber(_eval(args[2])).toInt() : 0;
+        return NumVal(StatisticalFunctions.rank(val, ns, order: ord, average: false));
+      case 'RANK.AVG':
+        final val = _asNumber(_eval(_arg(args, 0)));
+        final ns = _numbersFromArgs([_arg(args, 1)]);
+        final ord = args.length >= 3 ? _asNumber(_eval(args[2])).toInt() : 0;
+        return NumVal(StatisticalFunctions.rank(val, ns, order: ord, average: true));
+      case 'CORREL':
+        final x = _numbersFromArgs([_arg(args, 0)]);
+        final y = _numbersFromArgs([_arg(args, 1)]);
+        return NumVal(StatisticalFunctions.correl(x, y));
+      case 'COVARIANCE.S':
+        final x = _numbersFromArgs([_arg(args, 0)]);
+        final y = _numbersFromArgs([_arg(args, 1)]);
+        return NumVal(StatisticalFunctions.covariance(x, y, sample: true));
+      case 'COVARIANCE.P':
+        final x = _numbersFromArgs([_arg(args, 0)]);
+        final y = _numbersFromArgs([_arg(args, 1)]);
+        return NumVal(StatisticalFunctions.covariance(x, y, sample: false));
+      case 'MODE.SNGL':
+        final ns = _numbersFromArgs(args);
+        return NumVal(StatisticalFunctions.mode(ns));
+      case 'GEOMEAN':
+        final ns = _numbersFromArgs(args);
+        return NumVal(StatisticalFunctions.geomean(ns));
+      case 'HARMEAN':
+        final ns = _numbersFromArgs(args);
+        return NumVal(StatisticalFunctions.harmean(ns));
+
+      // ---- Matrizes & Subtotais ----
+      case 'SUBTOTAL':
+        final fnCode = _asNumber(_eval(_arg(args, 0))).toInt();
+        final ns = _numbersFromArgs(args.sublist(1));
+        return NumVal(MatrixFunctions.subtotal(fnCode, ns));
+      case 'MMULT':
+        final a = _evalRangeOrMatrix(_arg(args, 0));
+        final b = _evalRangeOrMatrix(_arg(args, 1));
+        return MatrixFunctions.mmult(a, b);
+      case 'TRANSPOSE':
+        final a = _evalRangeOrMatrix(_arg(args, 0));
+        return MatrixFunctions.transpose(a);
+      case 'MDETERM':
+        final a = _evalRangeOrMatrix(_arg(args, 0));
+        return NumVal(MatrixFunctions.mdeterm(a));
+
+      // ---- Funções Modernas / Matrizes Dinâmicas ----
+      case 'SEQUENCE':
+        final rows = _asNumber(_eval(_arg(args, 0))).toInt();
+        final cols = args.length >= 2 ? _asNumber(_eval(args[1])).toInt() : 1;
+        final start = args.length >= 3 ? _asNumber(_eval(args[2])) : 1.0;
+        final step = args.length >= 4 ? _asNumber(_eval(args[3])) : 1.0;
+        return DynamicArrayFunctions.sequence(rows, cols, start, step);
+      case 'UNIQUE':
+        final arr = _evalRangeOrMatrix(_arg(args, 0));
+        final byCol = args.length >= 2 ? _asBool(_eval(args[1])) : false;
+        final exactlyOnce = args.length >= 3 ? _asBool(_eval(args[2])) : false;
+        return DynamicArrayFunctions.unique(arr, byCol: byCol, exactlyOnce: exactlyOnce);
+      case 'SORT':
+        final arr = _evalRangeOrMatrix(_arg(args, 0));
+        final sortIndex = args.length >= 2 ? _asNumber(_eval(args[1])).toInt() : 1;
+        final sortOrder = args.length >= 3 ? _asNumber(_eval(args[2])).toInt() : 1;
+        final byCol = args.length >= 4 ? _asBool(_eval(args[3])) : false;
+        return DynamicArrayFunctions.sort(arr, sortIndex: sortIndex, sortOrder: sortOrder, byCol: byCol);
+      case 'FILTER':
+        final arr = _evalRangeOrMatrix(_arg(args, 0));
+        final inc = _evalRangeOrMatrix(_arg(args, 1));
+        final ifEmpty = args.length >= 3 ? _eval(args[2]) : null;
+        return DynamicArrayFunctions.filter(arr, inc, ifEmpty);
+      case 'XMATCH':
+        final lookupVal = _eval(_arg(args, 0));
+        final lookupArr = _evalRangeOrMatrix(_arg(args, 1));
+        final matchMode = args.length >= 3 ? _asNumber(_eval(args[2])).toInt() : 0;
+        final searchMode = args.length >= 4 ? _asNumber(_eval(args[3])).toInt() : 1;
+        return NumVal(DynamicArrayFunctions.xmatch(lookupVal, lookupArr, matchMode: matchMode, searchMode: searchMode).toDouble());
+      case 'LET':
+        if (args.length < 3 || args.length.isEven) throw const FormulaError('#VALUE!');
+        final prevScope = Map<String, EvalValue>.from(_letScope);
+        try {
+          for (var i = 0; i < args.length - 1; i += 2) {
+            final nameNode = args[i];
+            String varName;
+            if (nameNode is NameExpr) {
+              varName = nameNode.name;
+            } else if (nameNode is RefExpr && nameNode.sheet == null) {
+              varName = CellReference.convertNumToColString(nameNode.col) + '${nameNode.row + 1}';
+            } else {
+              varName = _asString(_eval(nameNode));
+            }
+            final val = _eval(args[i + 1]);
+            _letScope[varName.toUpperCase()] = val;
+          }
+          return _eval(args.last);
+        } finally {
+          _letScope.clear();
+          _letScope.addAll(prevScope);
+        }
       default:
         throw const FormulaError('#NAME?');
     }
+  }
+
+  RangeVal _evalRangeOrMatrix(Expr e) {
+    final v = _eval(e);
+    if (v is RangeVal) return v;
+    return RangeVal([[v]]);
   }
 
   Expr _arg(List<Expr> args, int i) {

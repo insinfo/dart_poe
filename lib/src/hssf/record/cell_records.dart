@@ -144,6 +144,8 @@ class FormulaRecord extends CellRecord {
   static const int recordSid = 0x0006;
   double value;
   int options;
+  bool isStringResult;
+  String? cachedStringResult;
 
   /// Bytes crus dos tokens Ptg (`rgce`), SEM o campo `cce` (que e derivado
   /// como `tokenBytes!.length` na hora de serializar). `null` quando a
@@ -158,13 +160,25 @@ class FormulaRecord extends CellRecord {
     this.options = 0,
     super.xfIndex,
     this.tokenBytes,
+    this.isStringResult = false,
+    this.cachedStringResult,
   });
 
   factory FormulaRecord.parse(RecordInputStream ris) {
     final r = ris.readUShort();
     final c = ris.readUShort();
     final xf = ris.readUShort();
-    final val = ris.readDouble();
+    final rawResultBytes = Uint8List(8);
+    ris.readFully(rawResultBytes);
+    var isStr = false;
+    double val = 0;
+    if (rawResultBytes[6] == 0xFF && rawResultBytes[7] == 0xFF) {
+      if (rawResultBytes[0] == 0) {
+        isStr = true;
+      }
+    } else {
+      val = ByteData.sublistView(rawResultBytes).getFloat64(0, Endian.little);
+    }
     final opts = ris.readUShort();
     if (ris.available >= 4) ris.readInt(); // chn (reservado)
     Uint8List? tokens;
@@ -187,6 +201,7 @@ class FormulaRecord extends CellRecord {
       options: opts,
       xfIndex: xf,
       tokenBytes: tokens,
+      isStringResult: isStr,
     );
   }
 
@@ -203,7 +218,18 @@ class FormulaRecord extends CellRecord {
     out.writeShort(row);
     out.writeShort(column);
     out.writeShort(xfIndex);
-    out.writeDouble(value);
+    if (isStringResult) {
+      out.writeByte(0);
+      out.writeByte(0);
+      out.writeByte(0);
+      out.writeByte(0);
+      out.writeByte(0);
+      out.writeByte(0);
+      out.writeByte(0xFF);
+      out.writeByte(0xFF);
+    } else {
+      out.writeDouble(value);
+    }
     out.writeShort(options);
     out.writeInt(0); // chn (reservado)
     final tokens = tokenBytes;
@@ -390,3 +416,111 @@ class LabelRecord extends CellRecord {
     BiffStringUtil.writeUnicodeStringFlagAndChars(out, value);
   }
 }
+
+/// BOOLERR (0x0205): celula com valor booleano ou de erro.
+/// rw(2) col(2) ixfe(2) bBoolErr(1) fError(1) = 8 bytes.
+class BoolErrRecord extends CellRecord {
+  static const int recordSid = 0x0205;
+  int value; // 0 ou 1 se booleano; codigo de erro se erro
+  bool isError;
+
+  BoolErrRecord({
+    required super.row,
+    required super.column,
+    required this.value,
+    required this.isError,
+    super.xfIndex,
+  });
+
+  factory BoolErrRecord.boolVal({
+    required int row,
+    required int column,
+    required bool value,
+    int xfIndex = 0x000F,
+  }) =>
+      BoolErrRecord(
+        row: row,
+        column: column,
+        value: value ? 1 : 0,
+        isError: false,
+        xfIndex: xfIndex,
+      );
+
+  factory BoolErrRecord.errorVal({
+    required int row,
+    required int column,
+    required int errorCode,
+    int xfIndex = 0x000F,
+  }) =>
+      BoolErrRecord(
+        row: row,
+        column: column,
+        value: errorCode,
+        isError: true,
+        xfIndex: xfIndex,
+      );
+
+  factory BoolErrRecord.parse(RecordInputStream ris) {
+    final r = ris.readUShort();
+    final c = ris.readUShort();
+    final xf = ris.readUShort();
+    final val = ris.readUByte();
+    final flag = ris.readUByte();
+    if (ris.available > 0) ris.readRemainder();
+    return BoolErrRecord(
+      row: r,
+      column: c,
+      value: val,
+      isError: flag != 0,
+      xfIndex: xf,
+    );
+  }
+
+  bool get booleanValue => value != 0;
+
+  @override
+  int get sid => recordSid;
+
+  @override
+  int get dataSize => 8;
+
+  @override
+  void serializeValue(LittleEndianOutput out) {
+    out.writeShort(row);
+    out.writeShort(column);
+    out.writeShort(xfIndex);
+    out.writeByte(value);
+    out.writeByte(isError ? 1 : 0);
+  }
+}
+
+/// STRING (0x0207): armazena o resultado textual em cache de uma formula.
+/// cch(2) grbit(1) rgb(cch chars).
+class StringRecord extends Record {
+  static const int recordSid = 0x0207;
+  String text;
+
+  StringRecord([this.text = '']);
+
+  factory StringRecord.parse(RecordInputStream ris) {
+    final len = ris.readUShort();
+    final str = BiffStringUtil.readUnicodeStringWithCount(ris, len);
+    if (ris.available > 0) ris.readRemainder();
+    return StringRecord(str);
+  }
+
+  bool get _is16Bit => text.codeUnits.any((ch) => ch > 0xFF);
+
+  @override
+  int get sid => recordSid;
+
+  @override
+  int get dataSize => 3 + (_is16Bit ? text.length * 2 : text.length);
+
+  @override
+  void serializeValue(LittleEndianOutput out) {
+    out.writeShort(text.length);
+    BiffStringUtil.writeUnicodeStringFlagAndChars(out, text);
+  }
+}
+

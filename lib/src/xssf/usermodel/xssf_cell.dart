@@ -7,8 +7,10 @@ import '../../ss/usermodel/cell_type.dart';
 import '../../ss/usermodel/cell_value.dart';
 import '../../ss/usermodel/comment.dart';
 import '../../ss/usermodel/date_util.dart';
+import '../../ss/usermodel/hyperlink.dart';
 import '../../ss/util/cell_address.dart';
 import 'xssf_cell_style.dart';
+import 'xssf_hyperlink.dart';
 import 'xssf_row.dart';
 
 class XSSFCell implements Cell {
@@ -51,6 +53,33 @@ class XSSFCell implements Cell {
     }
     comment.address = addr;
     row.sheet.setCellComment(addr, comment);
+  }
+
+  @override
+  Hyperlink? get hyperlink =>
+      row.sheet.getHyperlink(rowIndex, columnIndex);
+
+  @override
+  set hyperlink(Hyperlink? link) {
+    if (link == null) {
+      row.sheet.removeHyperlink(rowIndex, columnIndex);
+      return;
+    }
+    link.firstRow = rowIndex;
+    link.lastRow = rowIndex;
+    link.firstColumn = columnIndex;
+    link.lastColumn = columnIndex;
+    if (link is XSSFHyperlink) {
+      row.sheet.setHyperlink(link);
+    } else {
+      final xl = XSSFHyperlink(link.type,
+          address: link.address, label: link.label)
+        ..firstRow = rowIndex
+        ..lastRow = rowIndex
+        ..firstColumn = columnIndex
+        ..lastColumn = columnIndex;
+      row.sheet.setHyperlink(xl);
+    }
   }
 
   // ---- API de escrita (usuario) ----
@@ -119,6 +148,9 @@ class XSSFCell implements Cell {
     _type = CellType.formula;
     _formula = formula.startsWith('=') ? formula.substring(1) : formula;
   }
+
+  @override
+  void setCellFormula(String? formula) => cellFormula = formula;
 
   // ---- API de leitura ----
 

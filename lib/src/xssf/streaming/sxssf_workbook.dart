@@ -10,6 +10,9 @@ import 'dart:typed_data';
 import '../../common/store/temp_store.dart';
 import '../../common/xml/dom.dart';
 import '../../ooxml/opc/opc.dart';
+import '../../poifs/crypt/encryption_info.dart';
+import '../../poifs/crypt/encryptor.dart';
+import '../../poifs/filesystem/poifs_file_system.dart';
 import '../model/shared_strings_table.dart';
 import '../model/styles_table.dart';
 import '../usermodel/xssf_cell_style.dart';
@@ -71,8 +74,8 @@ class SXSSFWorkbook {
   }
 
   /// Serializa o workbook para bytes (.xlsx). Assíncrono por causa do
-  /// descarregamento (TempStore).
-  Future<Uint8List> writeToBytes() async {
+  /// descarregamento (TempStore). Se [password] for fornecida, grava cifrado em contêiner OLE2.
+  Future<Uint8List> writeToBytes({String? password}) async {
     package.contentTypes
       ..addDefault('rels',
           'application/vnd.openxmlformats-package.relationships+xml')
@@ -120,6 +123,12 @@ class SXSSFWorkbook {
 
     final bytes = package.saveToBytes();
     tempStore.dispose();
+    if (password != null && password.isNotEmpty) {
+      final info = EncryptionInfo(EncryptionMode.agile);
+      final encryptor = Encryptor.getInstance(info);
+      final streams = encryptor.encrypt(bytes, password);
+      return POIFSFileSystem.createPackage(streams);
+    }
     return bytes;
   }
 
